@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { extractOfferId } from '@/lib/utils';
+import { extractOfferId, is1688Url } from '@/lib/utils';
 import { extractViaPlaywright, parsePasted1688Text, ExtractedSKU } from '@/lib/extractor';
 import { scoreVariantForEtsyUS, PillarScoreBreakdown, RawVariantCandidate } from '@/lib/scoring-engine';
 import { analyze1688VariantsWith100PointModel } from '@/lib/gemini';
@@ -75,7 +75,10 @@ export interface FormattedRankedVariant {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Request body must be valid JSON.' }, { status: 400 });
+    }
     const { url, geminiApiKey, rawText, pastedText } = body as {
       url?: string;
       geminiApiKey?: string;
@@ -93,7 +96,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const offerId = extractOfferId(inputUrl) || '934267247568';
+    if (inputUrl && !inputPastedText && !is1688Url(inputUrl)) {
+      return NextResponse.json(
+        { error: 'Only 1688.com listing URLs are supported. Paste the page text instead for other sources.' },
+        { status: 400 }
+      );
+    }
+
+    const offerId = extractOfferId(inputUrl) || 'unknown';
     const activeGeminiKey = geminiApiKey || process.env.GEMINI_API_KEY;
 
     let extractedData = null;

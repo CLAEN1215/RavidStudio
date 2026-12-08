@@ -33,7 +33,12 @@ export function extractOfferId(url: string): string | null {
 export function is1688Url(url: string): boolean {
   try {
     const parsed = new URL(url);
-    return parsed.hostname.includes('1688.com');
+    const host = parsed.hostname.toLowerCase();
+    // Exact domain match: "evil-1688.com.attacker.net" must not pass
+    return (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      (host === '1688.com' || host.endsWith('.1688.com'))
+    );
   } catch {
     return false;
   }

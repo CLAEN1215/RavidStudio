@@ -61,7 +61,7 @@ export async function POST(req: NextRequest) {
     const extraction = await extract1688Product(url);
 
     // Merge with any manual data provided
-    let productData: Partial<SupplierProduct> = {
+    const productData: Partial<SupplierProduct> = {
       ...extraction.product,
       ...manualData,
     };

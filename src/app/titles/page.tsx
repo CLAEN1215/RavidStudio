@@ -50,9 +50,13 @@ export default function TitlesPage() {
           tags: data.tags,
           isFallback: data.isFallback,
         });
+      } else {
+        // Previously errors were swallowed and the page silently showed nothing / fake titles
+        window.alert(data.error || 'Title generation failed.');
       }
     } catch (err) {
       console.error(err);
+      window.alert('Could not reach the server. Check your connection and try again.');
     } finally {
       setLoading(false);
     }

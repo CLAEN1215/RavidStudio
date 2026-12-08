@@ -23,7 +23,8 @@ function getClient(overrideApiKey?: string): GoogleGenAI {
 }
 
 function getModel(): string {
-  return process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  // gemini-2.5-flash was deprecated Dec 2026; the alias always tracks the current Flash model
+  return process.env.GEMINI_MODEL || 'gemini-flash-latest';
 }
 
 // ─── Product Analysis from text/URL data ──────────────────────────────────

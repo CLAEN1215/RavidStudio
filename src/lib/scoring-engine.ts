@@ -179,6 +179,7 @@ export function scoreVariantForEtsyUS(
   let priceSignalingScore = 10;
   if (suggestedRetailUsd < 40 && isBundle) priceSignalingScore = 7;
   if (netMarginPct < 50) priceSignalingScore = 5;
+  if (netMarginPct < 20) priceSignalingScore = 0;
 
   // Policy-Safe Differentiation (10 pts): Custom-curated gift set under Etsy Creativity Standards
   const etsyComplianceScore = 10;
@@ -187,7 +188,10 @@ export function scoreVariantForEtsyUS(
   const unitEconomicsScore = priceSignalingScore + etsyComplianceScore;
 
   // Total 100-Point Model
-  const totalScore = Math.min(100, consumerBehaviorScore + algorithmCTRScore + aestheticScore + unitEconomicsScore);
+  const rawScore = Math.min(100, consumerBehaviorScore + algorithmCTRScore + aestheticScore + unitEconomicsScore);
+  // A product that loses money per sale must never outrank a profitable one,
+  // however good its design/trend points are.
+  const totalScore = netProfitUsd <= 0 ? Math.min(rawScore, 30) : rawScore;
 
   const salesChanceBadge =
     totalScore >= 90

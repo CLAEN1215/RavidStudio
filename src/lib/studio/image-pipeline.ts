@@ -17,45 +17,196 @@ export const VISUAL_STANDARD = {
   badgeDiameter: 140,
 };
 
+export type StudioEngine = 'photoroom-studio' | 'photoroom-cutout' | 'local';
+
+export interface StudioRenderResult {
+  buffer: Buffer;
+  width: number;
+  height: number;
+  engine: StudioEngine;
+  notice?: string;
+}
+
+const assetsDir = () => path.join(process.cwd(), 'public', 'studio-assets');
+
+export class StudioQualityError extends Error {}
+
+class PhotoroomError extends Error {
+  constructor(message: string, public status: number) {
+    super(message);
+  }
+}
+
+function explainPhotoroom(status: number, body: string): string {
+  if (status === 401 || status === 403) {
+    return status === 403 && /plan|plus|upgrade|not allowed/i.test(body)
+      ? 'Your Photoroom plan does not include the Image Editing API (Plus plan).'
+      : 'Photoroom rejected the API key (401/403). Copy the key again from app.photoroom.com/api-dashboard.';
+  }
+  if (status === 402) return 'Photoroom: no credits left or your plan does not include this feature (402).';
+  if (status === 429) return 'Photoroom rate limit reached (429). Wait a minute and retry.';
+  return `Photoroom error ${status}: ${body.slice(0, 200)}`;
+}
+
 /**
- * Remove background using Photoroom API or intelligent local segmentation fallback
+ * Photoroom Image Editing API (v2/edit, Plus plan; sandbox_ keys work with a watermark).
+ * Cuts out the product, places it on OUR store background at the runner baseline,
+ * and adds an AI contact shadow + color-preserving relight in one call — this is what
+ * makes it look photographed in the scene instead of pasted on top.
+ */
+async function photoroomStudioEdit(imageBuffer: Buffer, apiKey: string, background: Buffer): Promise<Buffer> {
+  const W = VISUAL_STANDARD.canvasWidth;
+  const H = VISUAL_STANDARD.canvasHeight;
+  const form = new FormData();
+  form.append('imageFile', new Blob([new Uint8Array(imageBuffer)], { type: 'image/jpeg' }), 'product.jpg');
+  form.append('background.imageFile', new Blob([new Uint8Array(background)], { type: 'image/png' }), 'background.png');
+  form.append('outputSize', `${W}x${H}`);
+  form.append('scaling', 'fit');
+  form.append('horizontalAlignment', 'center');
+  form.append('verticalAlignment', 'bottom');
+  // Product box: bottom edge on the runner (y=805), max ~430px tall, ~560px wide
+  form.append('paddingBottom', ((H - VISUAL_STANDARD.baselineY) / H).toFixed(3));
+  form.append('paddingTop', ((VISUAL_STANDARD.baselineY - VISUAL_STANDARD.maxProductHeight) / H).toFixed(3));
+  const side = ((W - VISUAL_STANDARD.maxProductWidth) / 2 / W).toFixed(3);
+  form.append('paddingLeft', side);
+  form.append('paddingRight', side);
+  form.append('shadow.mode', 'ai.soft');
+  form.append('lighting.mode', 'ai.preserve-hue-and-saturation');
+  form.append('export.format', 'png');
+
+  const res = await fetch('https://image-api.photoroom.com/v2/edit', {
+    method: 'POST',
+    headers: { 'x-api-key': apiKey },
+    body: form,
+    signal: AbortSignal.timeout(50000),
+  });
+  if (!res.ok) throw new PhotoroomError(explainPhotoroom(res.status, await res.text()), res.status);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+/** Photoroom Remove Background API (v1/segment, Basic plan) — cutout only. */
+async function photoroomSegment(imageBuffer: Buffer, apiKey: string): Promise<Buffer> {
+  const form = new FormData();
+  form.append('image_file', new Blob([new Uint8Array(imageBuffer)], { type: 'image/jpeg' }), 'product.jpg');
+  form.append('format', 'png');
+  const res = await fetch('https://sdk.photoroom.com/v1/segment', {
+    method: 'POST',
+    headers: { 'x-api-key': apiKey },
+    body: form,
+    signal: AbortSignal.timeout(40000),
+  });
+  if (!res.ok) throw new PhotoroomError(explainPhotoroom(res.status, await res.text()), res.status);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+/**
+ * Main entry point used by /api/studio/process.
+ * Order: Photoroom Studio (best) → Photoroom cutout + local composite → local composite.
+ * Never fails silently: `notice` explains any downgrade so the UI can show it.
+ */
+export async function renderStudioImage(imageBuffer: Buffer, options: StudioOptions = {}): Promise<StudioRenderResult> {
+  const apiKey = (options.apiKey || process.env.PHOTOROOM_API_KEY || '').trim();
+  const meta = await sharp(imageBuffer).metadata();
+  // Normalise input: rotate per EXIF, cap size (Photoroom relight max 3500px), JPEG for upload
+  const prepared = meta.hasAlpha
+    ? imageBuffer
+    : await sharp(imageBuffer).rotate().resize(3000, 3000, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 92 }).toBuffer();
+  const background = await fs.readFile(path.join(assetsDir(), 'background-master.png'));
+
+  let notice: string | undefined;
+
+  if (apiKey && !meta.hasAlpha) {
+    try {
+      const scene = await photoroomStudioEdit(prepared, apiKey, background);
+      const out = await finishCanvas(scene, options);
+      return {
+        ...out,
+        engine: 'photoroom-studio',
+        notice: apiKey.startsWith('sandbox_') ? 'Photoroom sandbox key: images carry a Photoroom watermark. Use a live key for final listing photos.' : undefined,
+      };
+    } catch (err) {
+      const status = err instanceof PhotoroomError ? err.status : 0;
+      notice = err instanceof Error ? err.message : String(err);
+      // Bad key → no point trying the cutout endpoint with the same key
+      if (status !== 401) {
+        try {
+          const cutout = await photoroomSegment(prepared, apiKey);
+          const out = await compositeProductOnVisualStandard(cutout, options);
+          return {
+            ...out,
+            engine: 'photoroom-cutout',
+            notice: `${notice} Used Photoroom background removal + local placement instead (no AI shadow/relight).`,
+          };
+        } catch (err2) {
+          notice = `${notice} ${err2 instanceof Error ? err2.message : ''}`.trim();
+        }
+      }
+    }
+  }
+
+  const { buffer: isolated } = await removeProductBackground(imageBuffer);
+  // If the basic cutout removed almost nothing, the product would be pasted as a rectangle
+  // with its old background (the "bad image" problem). Refuse rather than output that.
+  const alphaStats = await sharp(isolated).ensureAlpha().extractChannel(3).stats();
+  if (!meta.hasAlpha && alphaStats.channels[0].mean > 0.85 * 255) {
+    throw new StudioQualityError(
+      `${notice ? notice + ' ' : ''}The basic cutout could not separate the product from this photo's background. ` +
+        'Add a working Photoroom key in Settings, or use a photo on a plain background.'
+    );
+  }
+  const out = await compositeProductOnVisualStandard(isolated, options);
+  if (!meta.hasAlpha && !notice) {
+    notice = 'No Photoroom key: used basic local cutout, which only works on plain backgrounds. Add a Photoroom key in Settings for studio-quality results.';
+  }
+  return { ...out, engine: 'local', notice };
+}
+
+/** Watermark, variant badge, resolution and format — shared by every engine. */
+async function finishCanvas(canvas1024: Buffer, options: StudioOptions): Promise<{ buffer: Buffer; width: number; height: number }> {
+  const { includeWatermark = true, variantBadge = 'none', outputFormat = 'jpeg', outputResolution = 1024 } = options;
+  const layers: OverlayOptions[] = [];
+  if (includeWatermark) {
+    const wmFileName = options.watermarkStyle === 'ceramic-cosmic' ? 'watermark.png' : 'watermark-ravidstudio.png';
+    try {
+      layers.push({ input: await fs.readFile(path.join(assetsDir(), wmFileName)), top: VISUAL_STANDARD.watermarkY, left: VISUAL_STANDARD.watermarkX });
+    } catch {
+      // watermark asset missing — skip
+    }
+  }
+  if (variantBadge && variantBadge !== 'none') {
+    layers.push({ input: generateVariantBadgeSvg(variantBadge, VISUAL_STANDARD.badgeDiameter), top: VISUAL_STANDARD.badgeY, left: VISUAL_STANDARD.badgeX });
+  }
+  // Flatten first so composite/resize operate on a fixed 1024 canvas
+  const base = await sharp(canvas1024)
+    .resize(VISUAL_STANDARD.canvasWidth, VISUAL_STANDARD.canvasHeight, { fit: 'cover' })
+    .composite(layers)
+    .png()
+    .toBuffer();
+  let img = sharp(base);
+  if (outputResolution === 2048) img = img.resize(2048, 2048, { kernel: 'lanczos3' });
+  const buffer = outputFormat === 'png' ? await img.png().toBuffer() : await img.flatten({ background: '#ffffff' }).jpeg({ quality: 92, mozjpeg: true }).toBuffer();
+  return { buffer, width: outputResolution, height: outputResolution };
+}
+
+/**
+ * Remove background using local segmentation fallback (input already transparent, or plain background)
  */
 export async function removeProductBackground(
   imageBuffer: Buffer,
   apiKey?: string
 ): Promise<{ buffer: Buffer; usedPhotoroom: boolean }> {
-  // 1. If image is already transparent (from client-side AI neural remover or transparent PNG)
+  // 1. Already transparent (client-side neural remover output or transparent PNG): just clean the edge
   const meta = await sharp(imageBuffer).metadata();
   if (meta.hasAlpha) {
-    return { buffer: imageBuffer, usedPhotoroom: true };
+    return { buffer: await refineAlphaEdge(imageBuffer), usedPhotoroom: false };
   }
 
-  const activeKey = apiKey || process.env.PHOTOROOM_API_KEY;
-
+  const activeKey = apiKey;
   if (activeKey) {
     try {
-      const formData = new FormData();
-      const blob = new Blob([new Uint8Array(imageBuffer)], { type: 'image/jpeg' });
-      formData.append('image_file', blob, 'product.jpg');
-      formData.append('format', 'png');
-
-      const response = await fetch('https://sdk.photoroom.com/v1/segment', {
-        method: 'POST',
-        headers: {
-          'x-api-key': activeKey,
-        },
-        body: formData,
-      });
-
-      if (response.ok) {
-        const arrayBuffer = await response.arrayBuffer();
-        return { buffer: Buffer.from(arrayBuffer), usedPhotoroom: true };
-      } else {
-        const errText = await response.text();
-        console.warn(`Photoroom API returned ${response.status}: ${errText}. Falling back to smart segmentation.`);
-      }
+      return { buffer: await photoroomSegment(imageBuffer, activeKey), usedPhotoroom: true };
     } catch (err) {
-      console.warn('Photoroom API call failed, falling back to local segmentation:', err);
+      console.warn('Photoroom cutout failed, falling back to local segmentation:', err);
     }
   }
 
@@ -229,15 +380,7 @@ export async function compositeProductOnVisualStandard(
   isolatedProductBuffer: Buffer,
   options: StudioOptions = {}
 ): Promise<{ buffer: Buffer; width: number; height: number }> {
-  const {
-    baselineY = VISUAL_STANDARD.baselineY,
-    includeWatermark = true,
-    variantBadge = 'none',
-    shadowIntensity = 0.75,
-    customOffsetX = 0,
-    outputFormat = 'jpeg',
-    outputResolution = 1024,
-  } = options;
+  const { baselineY = VISUAL_STANDARD.baselineY, shadowIntensity = 0.75, customOffsetX = 0 } = options;
 
   // 1. Trim empty transparent edges to get exact product bounding box
   const trimmedImage = sharp(isolatedProductBuffer).trim();
@@ -282,8 +425,7 @@ export async function compositeProductOnVisualStandard(
   const productLeft = Math.round((VISUAL_STANDARD.canvasWidth - scaledWidth) / 2) + customOffsetX;
 
   // 4. Load master background template
-  const assetsDir = path.join(process.cwd(), 'public', 'studio-assets');
-  const bgPath = path.join(assetsDir, 'background-master.png');
+  const bgPath = path.join(assetsDir(), 'background-master.png');
   let backgroundBuffer: Buffer;
   try {
     backgroundBuffer = await fs.readFile(bgPath);
@@ -316,53 +458,25 @@ export async function compositeProductOnVisualStandard(
     },
   ];
 
-  // Layer 3: Watermark (if enabled)
-  if (includeWatermark) {
-    const wmFileName = options.watermarkStyle === 'ceramic-cosmic' ? 'watermark.png' : 'watermark-ravidstudio.png';
-    const wmPath = path.join(assetsDir, wmFileName);
-    try {
-      const wmBuffer = await fs.readFile(wmPath);
-      compositeLayers.push({
-        input: wmBuffer,
-        top: VISUAL_STANDARD.watermarkY,
-        left: VISUAL_STANDARD.watermarkX,
-      });
-    } catch (e) {
-      console.warn('Watermark asset not found, skipping watermark:', e);
-    }
-  }
+  // 7. Render base scene, then shared watermark/badge/resolution/format step
+  const scene = await sharp(backgroundBuffer).composite(compositeLayers).png().toBuffer();
+  return finishCanvas(scene, options);
+}
 
-  // Layer 4: Variant Badge (if enabled)
-  if (variantBadge && variantBadge !== 'none') {
-    const badgeSvg = generateVariantBadgeSvg(variantBadge, VISUAL_STANDARD.badgeDiameter);
-    compositeLayers.push({
-      input: badgeSvg,
-      top: VISUAL_STANDARD.badgeY,
-      left: VISUAL_STANDARD.badgeX,
-    });
-  }
-
-  // 7. Render Base 1024x1024 Composite
-  let compositeInstance = sharp(backgroundBuffer).composite(compositeLayers);
-
-  // 8. Scale to requested resolution (1024 or 2048)
-  if (outputResolution === 2048) {
-    compositeInstance = compositeInstance.resize(2048, 2048, {
-      kernel: 'lanczos3',
-    });
-  }
-
-  // 9. Format output
-  let finalBuffer: Buffer;
-  if (outputFormat === 'png') {
-    finalBuffer = await compositeInstance.png({ quality: 95 }).toBuffer();
-  } else {
-    finalBuffer = await compositeInstance.jpeg({ quality: 95, mozjpeg: true }).toBuffer();
-  }
-
-  return {
-    buffer: finalBuffer,
-    width: outputResolution,
-    height: outputResolution,
-  };
+/**
+ * Clean the cut-out edge: removes the faint grey/white halo and stray semi-transparent
+ * background specks left by automatic cutouts, then feathers slightly so it blends.
+ */
+async function refineAlphaEdge(pngBuffer: Buffer): Promise<Buffer> {
+  const img = sharp(pngBuffer).ensureAlpha();
+  const { width, height } = await img.metadata();
+  if (!width || !height) return pngBuffer;
+  const alpha = await sharp(pngBuffer)
+    .ensureAlpha()
+    .extractChannel(3)
+    .linear(255 / 205, (-40 * 255) / 205) // alpha < ~40 → 0, ≥ ~245 → 255
+    .blur(0.6)
+    .toBuffer();
+  const rgb = await sharp(pngBuffer).removeAlpha().toBuffer();
+  return sharp(rgb).joinChannel(alpha).png().toBuffer();
 }

@@ -186,7 +186,7 @@ export async function POST(req: NextRequest) {
         const ai = new GoogleGenAI({ apiKey: activeGeminiKey });
         const prompt = `You are a ceramic e-commerce market expert. In 2 sentences, explain why "${winner.name}" (Score: ${winner.opportunityScore}/100, Net Margin: ${winner.netMarginPct}%, Est. Retail: $${winner.estimatedRetailUsd}) is ranked #1 with the highest sales chance on Etsy US compared to other candidates.`;
         const res = await ai.models.generateContent({
-          model: 'gemini-1.5-flash',
+          model: process.env.GEMINI_MODEL || 'gemini-flash-latest',
           contents: prompt,
         });
         aiReasoning = res.text || null;

@@ -1,3 +1,6 @@
+/** sessionStorage key used by Research → Studio handoff of the chosen variant's photos */
+export const STUDIO_HANDOFF_KEY = 'ravid_studio_handoff';
+
 export interface StudioOptions {
   baselineY?: number; // Target Y baseline on the woven runner (default: 805)
   includeWatermark?: boolean; // Top-right shop watermark (default: true)
@@ -22,6 +25,9 @@ export interface StudioImageItem {
   progress?: number;
   error?: string;
   usedPhotoroom?: boolean;
+  engine?: 'photoroom-studio' | 'photoroom-cutout' | 'local';
+  notice?: string; // why a result was downgraded (bad key, plan, sandbox watermark…)
+  sourceUrl?: string; // original 1688 (alicdn) photo URL when handed over from Research
   options: StudioOptions;
   processedAt?: string;
   dimensions?: {

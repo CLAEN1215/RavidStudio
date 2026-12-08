@@ -24,6 +24,37 @@ import { StudioImageItem, StudioOptions } from '@/lib/studio/types';
 import { BeforeAfterSlider } from './BeforeAfterSlider';
 import { StudioSettingsModal } from './StudioSettingsModal';
 import { ReferenceComparisonModal } from './ReferenceComparisonModal';
+import { STUDIO_HANDOFF_KEY } from '@/lib/studio/types';
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Downscale before upload. Phone photos are 4–12 MB; base64 adds 33%, and Vercel rejects
+ * request bodies over 4.5 MB — that was a silent cause of "Photoroom doesn't work".
+ */
+async function shrinkImage(src: string, maxSide: number, type: 'image/jpeg' | 'image/png'): Promise<string> {
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.src = src;
+  await img.decode();
+  const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+  const w = Math.round(img.naturalWidth * scale);
+  const h = Math.round(img.naturalHeight * scale);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return src;
+  ctx.drawImage(img, 0, 0, w, h);
+  return canvas.toDataURL(type, 0.9);
+}
 
 export function StudioWorkspace() {
   const [items, setItems] = useState<StudioImageItem[]>([]);
@@ -57,7 +88,29 @@ export function StudioWorkspace() {
         setGlobalOptions((prev) => ({ ...prev, ...JSON.parse(saved) }));
       }
 
-      // Check if arriving with a preloaded variant from Research
+      // Arriving from Research with the chosen variant's 1688 photos
+      const handoffRaw = sessionStorage.getItem(STUDIO_HANDOFF_KEY);
+      if (handoffRaw) {
+        sessionStorage.removeItem(STUDIO_HANDOFF_KEY);
+        const handoff = JSON.parse(handoffRaw) as { title?: string; images?: Array<{ url: string; name?: string }> };
+        const opts = { ...globalOptions, ...(saved ? JSON.parse(saved) : {}) };
+        const handed: StudioImageItem[] = (handoff.images || []).map((img, i) => ({
+          id: 'src_' + i + '_' + Math.random().toString(36).substring(2, 7),
+          name: `${(handoff.title || 'product').slice(0, 40)} ${i + 1}`.replace(/[\\/:*?"<>|]/g, ''),
+          size: 0,
+          originalDataUrl: `/api/image-proxy?url=${encodeURIComponent(img.url)}`,
+          sourceUrl: img.url,
+          status: 'idle',
+          options: opts,
+        }));
+        if (handed.length) {
+          setItems(handed);
+          setSelectedItemId(handed[0].id);
+          return;
+        }
+      }
+
+      // Legacy: preloaded variant via URL param
       const params = new URLSearchParams(window.location.search);
       const preload = params.get('preload');
       const title = params.get('title');
@@ -177,73 +230,75 @@ export function StudioWorkspace() {
     );
 
     try {
-      let imageToProcess = item.originalDataUrl;
-      const isSandboxKey = Boolean(
-        globalOptions.apiKey &&
-          (globalOptions.apiKey.toLowerCase().includes('sandbox') ||
-            globalOptions.apiKey.toLowerCase().startsWith('sandbox_'))
-      );
-      const shouldRunClientAI = !globalOptions.apiKey || isSandboxKey;
+      const apiKey = (globalOptions.apiKey || '').trim() || undefined;
+      const options = { ...item.options, apiKey };
 
-      // Built-in AI neural background removal: if no Photoroom live key is configured (or sandbox key),
-      // run client-side neural segmentation to erase complex backgrounds (black tables, dark cards, props)
-      if (shouldRunClientAI) {
+      // With a Photoroom key (live OR sandbox) the server does everything. Without one, cut the
+      // product out in the browser first (neural model), so the server only places it on the scene.
+      const runInBrowserCutout = async (): Promise<string | null> => {
         try {
           const { removeBackground } = await import('@imgly/background-removal');
-          const blob = await removeBackground(item.originalDataUrl);
-          const reader = new FileReader();
-          imageToProcess = await new Promise<string>((resolve) => {
-            reader.onload = () => resolve(reader.result as string);
-            reader.readAsDataURL(blob);
-          });
-        } catch (clientRemoverErr) {
-          console.warn('Client-side AI background removal failed, falling back to server:', clientRemoverErr);
+          // Hand the library real image bytes. Given a relative URL (e.g. /api/image-proxy?…)
+          // it resolves it against its own worker base, gets an HTML 404, and fails.
+          const input = await shrinkImage(item.originalDataUrl, 1600, 'image/jpeg');
+          const source = await (await fetch(input)).blob();
+          const blob = await removeBackground(source);
+          return await shrinkImage(await blobToDataUrl(blob), 1600, 'image/png');
+        } catch (err) {
+          console.warn('In-browser background removal failed:', err);
+          return null;
         }
-      }
-
-      let payload = {
-        image: imageToProcess,
-        filename: item.name,
-        options: {
-          ...item.options,
-          apiKey: isSandboxKey ? undefined : (globalOptions.apiKey || undefined),
-        },
       };
 
-      let res = await fetch('/api/studio/process', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      let data = await res.json();
-
-      // If Photoroom failed or was not used, and client AI hasn't run yet, run client AI now
-      if (res.ok && data.usedPhotoroom === false && !shouldRunClientAI) {
+      const post = async (payload: Record<string, unknown>) => {
+        const res = await fetch('/api/studio/process', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        // Vercel returns plain text for 413/504 — don't crash on res.json()
+        const text = await res.text();
+        let data: { error?: string; [k: string]: unknown };
         try {
-          const { removeBackground } = await import('@imgly/background-removal');
-          const blob = await removeBackground(item.originalDataUrl);
-          const reader = new FileReader();
-          const isolated = await new Promise<string>((resolve) => {
-            reader.onload = () => resolve(reader.result as string);
-            reader.readAsDataURL(blob);
-          });
+          data = JSON.parse(text);
+        } catch {
+          data = {
+            error:
+              res.status === 413
+                ? 'Photo is too large to upload. Try a smaller photo.'
+                : res.status === 504
+                ? 'Processing timed out on the server. Try again.'
+                : `Server error ${res.status}`,
+          };
+        }
+        return { res, data };
+      };
 
-          payload.image = isolated;
-          payload.options.apiKey = undefined;
-          res = await fetch('/api/studio/process', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          });
-          data = await res.json();
-        } catch (fallbackErr) {
-          console.warn('Fallback client neural remover failed:', fallbackErr);
+      let payload: Record<string, unknown>;
+      if (apiKey) {
+        payload = item.sourceUrl
+          ? { imageUrl: item.sourceUrl, filename: item.name, options }
+          : { image: await shrinkImage(item.originalDataUrl, 2000, 'image/jpeg'), filename: item.name, options };
+      } else {
+        const cut = await runInBrowserCutout();
+        payload = { image: cut ?? (await shrinkImage(item.originalDataUrl, 2000, 'image/jpeg')), filename: item.name, options };
+      }
+
+      let { res, data } = await post(payload);
+
+      // Photoroom failed outright (bad key etc.) → the server could only do the weak local cutout
+      // (or refused). Redo the cutout with the in-browser neural model.
+      if (apiKey && data.engine === 'local') {
+        const cut = await runInBrowserCutout();
+        if (cut) {
+          const why = String(data.notice || data.error || '');
+          ({ res, data } = await post({ image: cut, filename: item.name, options: { ...options, apiKey: undefined } }));
+          if (res.ok) data.notice = `${why.replace(/ The basic cutout[\s\S]*$/, '')} Used in-browser cutout instead (no AI shadow/relight).`.trim();
         }
       }
 
       if (!res.ok || data.error) {
-        throw new Error(data.error || 'Failed to process image');
+        throw new Error(String(data.error || 'Failed to process image'));
       }
 
       setItems((prev) =>
@@ -252,10 +307,12 @@ export function StudioWorkspace() {
             ? {
                 ...i,
                 status: 'completed',
-                processedDataUrl: data.processedDataUrl,
-                dimensions: { width: data.width, height: data.height },
+                processedDataUrl: String(data.processedDataUrl),
+                dimensions: { width: Number(data.width), height: Number(data.height) },
                 processedAt: new Date().toLocaleTimeString(),
-                usedPhotoroom: data.usedPhotoroom,
+                usedPhotoroom: Boolean(data.usedPhotoroom),
+                engine: data.engine as StudioImageItem['engine'],
+                notice: data.notice ? String(data.notice) : undefined,
               }
             : i
         )
@@ -737,27 +794,29 @@ export function StudioWorkspace() {
                           selectedItem.usedPhotoroom ? 'text-emerald-700' : 'text-amber-700'
                         }`}
                       >
-                        {selectedItem.usedPhotoroom ? (
+                        {selectedItem.engine === 'photoroom-studio' ? (
                           <>
-                            <CheckCircle2 className="w-3 h-3 text-emerald-600" /> Photoroom AI
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600" /> Photoroom Studio
+                          </>
+                        ) : selectedItem.usedPhotoroom ? (
+                          <>
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600" /> Photoroom Cutout
                           </>
                         ) : (
                           <>
-                            <AlertCircle className="w-3 h-3 text-amber-600" /> Basic Fallback
+                            <AlertCircle className="w-3 h-3 text-amber-600" /> Free cutout (no AI shadow)
                           </>
                         )}
                       </span>
                     </div>
                   </div>
 
-                  {/* Fallback Warning Box */}
-                  {!selectedItem.usedPhotoroom && (
+                  {/* Why the result was downgraded (bad key, plan, sandbox watermark…) */}
+                  {selectedItem.notice && (
                     <div className="p-3 bg-amber-50/90 border border-amber-200/90 rounded-xl flex items-center justify-between text-xs animate-in fade-in duration-200">
                       <div className="flex items-center gap-2 text-amber-950">
                         <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0" />
-                        <span>
-                          Notice dark cards or tea tray borders? Paste your free Photoroom API key above for 100% clean cutout.
-                        </span>
+                        <span>{selectedItem.notice}</span>
                       </div>
                       <button
                         onClick={() => setShowPhotoroomKeyInput(true)}

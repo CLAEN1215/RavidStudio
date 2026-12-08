@@ -11,6 +11,9 @@ export default function SettingsPage() {
   const [watermarkStyle, setWatermarkStyle] = useState<'ravidstudio' | 'ceramic-cosmic'>('ravidstudio');
   const [outputResolution, setOutputResolution] = useState<1024 | 2048>(1024);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [testing, setTesting] = useState(false);
+  type KeyStatus = { ok: boolean; message: string; source: string };
+  const [testResult, setTestResult] = useState<{ gemini: KeyStatus; photoroom: KeyStatus } | null>(null);
 
   useEffect(() => {
     try {
@@ -45,6 +48,26 @@ export default function SettingsPage() {
       setTimeout(() => setSavedSuccess(false), 3000);
     } catch (err) {
       console.error('Failed to save settings:', err);
+    }
+  };
+
+  const handleTestKeys = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await fetch('/api/health/keys', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ geminiApiKey: geminiKey.trim(), photoroomApiKey: photoroomKey.trim() }),
+      });
+      setTestResult(await res.json());
+    } catch {
+      setTestResult({
+        gemini: { ok: false, message: 'Could not reach the server.', source: 'none' },
+        photoroom: { ok: false, message: 'Could not reach the server.', source: 'none' },
+      });
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -116,7 +139,8 @@ export default function SettingsPage() {
               Removes complex 1688 backgrounds, black display boards, and Chinese text labels.
             </p>
             <p className="text-gray-400">
-              💡 <strong>Free Sandbox Mode:</strong> Get up to 1,000 free test cutouts/month with your Photoroom Sandbox key or by prepending <code className="bg-gray-100 px-1 py-0.5 rounded text-gray-700 font-mono">sandbox_</code> to your key.
+              Use the key from your Photoroom API dashboard exactly as shown. A <strong>Plus</strong> plan key gives full studio scenes (your background + AI shadow + relight).
+              A Basic plan key only removes backgrounds. A <code className="bg-gray-100 px-1 py-0.5 rounded text-gray-700 font-mono">sandbox_…</code> key from the dashboard works for testing but watermarks every image.
             </p>
           </div>
         </div>
@@ -147,6 +171,32 @@ export default function SettingsPage() {
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
             Powers translation, keyword research, and high-converting Etsy listing title generation.
           </p>
+        </div>
+
+        {/* Connection test */}
+        <div className="space-y-3">
+          <button
+            type="button"
+            onClick={handleTestKeys}
+            disabled={testing}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-gray-900 text-white rounded-xl hover:bg-gray-800 disabled:opacity-60"
+          >
+            {testing ? 'Testing…' : 'Test connections'}
+          </button>
+          {testResult && (
+            <div className="space-y-2">
+              {(['gemini', 'photoroom'] as const).map((k) => (
+                <div
+                  key={k}
+                  className={`text-xs p-3 rounded-xl border ${testResult[k].ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-red-50 border-red-200 text-red-900'}`}
+                >
+                  <strong className="capitalize">{k}:</strong> {testResult[k].ok ? '✓ ' : '✗ '}
+                  {testResult[k].message}
+                  {testResult[k].source === 'server' && <span className="text-gray-500"> (using the server’s key)</span>}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

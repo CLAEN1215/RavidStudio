@@ -7,7 +7,7 @@
  */
 
 import fs from 'fs';
-import { extractOfferId } from '@/lib/utils';
+import { extractOfferId, is1688Url } from '@/lib/utils';
 
 export interface ExtractedSKU {
   skuId: string;
@@ -66,9 +66,17 @@ export async function extractViaPlaywright(url: string): Promise<Extracted1688Pr
     return null;
   }
 
+  // Only ever drive the headless browser to 1688 pages. Without this, any URL
+  // (http://localhost, cloud metadata IPs, intranet hosts) could be fetched server-side.
+  if (!is1688Url(url)) {
+    console.warn('[1688 Extractor] Refusing non-1688 URL:', url);
+    return null;
+  }
+
+  let browser: import('playwright-core').Browser | null = null;
   try {
     const { chromium } = await import('playwright-core');
-    const browser = await chromium.launch({
+    browser = await chromium.launch({
       executablePath: chromePath,
       headless: true,
       args: [
@@ -98,7 +106,6 @@ export async function extractViaPlaywright(url: string): Promise<Extracted1688Pr
     // Check for 1688 / Taobao CAPTCHA or login punish
     const currentUrl = page.url();
     if (currentUrl.includes('punish') || currentUrl.includes('login') || currentUrl.includes('rgv587_flag')) {
-      await browser.close();
       console.warn('[1688 Extractor] Hit 1688 anti-bot login/punish wall.');
       return {
         offerId,
@@ -145,8 +152,6 @@ export async function extractViaPlaywright(url: string): Promise<Extracted1688Pr
       return { initData, title, specs, skus };
     });
 
-    await browser.close();
-
     const title = pageData.title || `1688 Wholesale Offer #${offerId}`;
     const skus: ExtractedSKU[] = pageData.skus.map((s, idx) => ({
       skuId: `sku-${idx + 1}`,
@@ -170,7 +175,30 @@ export async function extractViaPlaywright(url: string): Promise<Extracted1688Pr
   } catch (err) {
     console.warn('[1688 Extractor] Playwright extraction encountered error:', err);
     return null;
+  } finally {
+    // Always release Chrome — a timeout in goto/evaluate used to leak a browser process per request
+    await browser?.close().catch(() => {});
   }
+}
+
+/**
+ * Pulls a CNY price out of a SKU line. Currency-marked numbers win (¥24.5, 24元, RMB 24);
+ * otherwise the last bare number that isn't a measurement/count (450ml, 12cm, 4件) is used.
+ */
+export function extractCnyPrice(line: string): number | null {
+  const marked =
+    line.match(/(?:¥|￥|RMB\s*)\s*(\d+(?:\.\d+)?)/i) || line.match(/(\d+(?:\.\d+)?)\s*元/);
+  if (marked) return parseFloat(marked[1]);
+
+  const unit = /^\s*(?:ml|毫升|l|升|cm|厘米|mm|毫米|g|克|kg|千克|件|个|只|套|pcs?|%|x|\*)/i;
+  let last: number | null = null;
+  for (const m of line.matchAll(/\d+(?:\.\d+)?/g)) {
+    const after = line.slice((m.index ?? 0) + m[0].length);
+    const before = line.slice(0, m.index ?? 0);
+    if (unit.test(after) || /[x*×]\s*$/i.test(before)) continue;
+    last = parseFloat(m[0]);
+  }
+  return last;
 }
 
 /**
@@ -182,7 +210,7 @@ export function parsePasted1688Text(rawText: string, offerId: string = 'pasted')
     .map((l) => l.trim())
     .filter(Boolean);
 
-  let title = lines[0] || '1688 Ceramic Matcha Teaware';
+  const title = lines[0] || '1688 Ceramic Matcha Teaware';
   const specifications: Record<string, string> = {};
   const skus: ExtractedSKU[] = [];
 
@@ -218,15 +246,14 @@ export function parsePasted1688Text(rawText: string, offerId: string = 'pasted')
 
   // Parse lines for attributes and SKUs
   lines.forEach((line, idx) => {
-    // Check for key-value specs
-    if (line.includes(':') || line.includes('：')) {
+    // Key-value lines are specifications, not SKUs (e.g. "容量: 450ml")
+    if (/^[^:：]{1,20}[:：]/.test(line)) {
       const [k, ...v] = line.split(/[:：]/);
       specifications[k.trim()] = v.join(':').trim();
+      return;
     }
 
-    // Look for prices (e.g. ¥18.5, 24元, 18.00)
-    const priceMatch = line.match(/(?:¥|￥|RMB|\$)?\s*(\d+\.?\d*)\s*(?:元)?/i);
-    const priceCny = priceMatch ? parseFloat(priceMatch[1]) : 18;
+    const priceCny = extractCnyPrice(line) ?? 18;
 
     if (line.length > 3 && idx > 0 && !line.includes('http')) {
       const hasSpout = ['嘴', '鹰嘴', '片口', '导流', 'spout'].some((k) => line.includes(k));
