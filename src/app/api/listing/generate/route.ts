@@ -26,6 +26,8 @@ export async function POST(req: NextRequest) {
     notes: body.notes,
     imageUrl: body.imageUrl,
     imageDataUrl: typeof body.imageDataUrl === 'string' && body.imageDataUrl.length < 8_000_000 ? body.imageDataUrl : undefined,
+    competitorTags: Array.isArray(body.competitorTags) ? body.competitorTags.slice(0, 25) : undefined,
+    marketPriceBand: typeof body.marketPriceBand === 'string' ? body.marketPriceBand.slice(0, 80) : undefined,
   };
   try {
     const { copy, model } = await generateListingCopy(input, key);

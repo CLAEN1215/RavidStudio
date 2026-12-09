@@ -9,7 +9,7 @@
  *   tried automatically if a model id is retired (404 / NOT_FOUND).
  * - Errors are mapped to plain-English messages the UI can show.
  */
-import { GoogleGenAI, type Part, type Schema } from '@google/genai';
+import { GoogleGenAI, type Part, type Schema, type Tool } from '@google/genai';
 
 const FALLBACK_MODELS = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
 
@@ -70,9 +70,11 @@ export interface GenerateJsonArgs {
   schema: Record<string, unknown>;
   temperature?: number;
   maxOutputTokens?: number;
+  /** e.g. [{ googleSearch: {} }] — grounding with Google Search (Gemini 3+ supports it with JSON output) */
+  tools?: Tool[];
 }
 
-export async function generateJson<T>({ apiKey, parts, schema, temperature = 0.3, maxOutputTokens = 16384 }: GenerateJsonArgs): Promise<{ data: T; model: string }> {
+export async function generateJson<T>({ apiKey, parts, schema, temperature = 0.3, maxOutputTokens = 16384, tools }: GenerateJsonArgs): Promise<{ data: T; model: string }> {
   const ai = new GoogleGenAI({ apiKey });
   let lastErr: unknown = null;
 
@@ -88,6 +90,7 @@ export async function generateJson<T>({ apiKey, parts, schema, temperature = 0.3
           // Generous cap: thinking tokens count against this on current Flash models,
           // which is what truncated the old 2,500-token responses mid-JSON.
           maxOutputTokens,
+          ...(tools ? { tools } : {}),
         },
       });
       const text = response.text ?? '';

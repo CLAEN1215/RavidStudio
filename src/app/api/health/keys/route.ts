@@ -1,6 +1,8 @@
 // POST /api/health/keys — "Test connection" for Settings. Tells the user exactly what works.
 import { NextRequest, NextResponse } from 'next/server';
 import { pingGemini, resolveGeminiKey, explainGeminiError } from '@/lib/ai/gemini-client';
+import { pingEtsy, resolveEtsyKey } from '@/lib/market/etsy';
+import { pingEbay, resolveEbayCreds } from '@/lib/market/ebay';
 
 export const maxDuration = 30;
 
@@ -51,8 +53,43 @@ async function checkPhotoroom(override?: string): Promise<KeyStatus> {
   }
 }
 
+async function checkEtsy(override?: string): Promise<KeyStatus> {
+  const key = resolveEtsyKey(override);
+  const source = override?.trim() ? 'settings' : key ? 'server' : 'none';
+  if (!key) return { ok: false, source, message: 'Optional. Free key from developers.etsy.com adds real Etsy competition, prices and tags.' };
+  try {
+    const count = await pingEtsy(key);
+    return { ok: true, source, message: `Connected (test search found ${count.toLocaleString()} listings).` };
+  } catch (err) {
+    return { ok: false, source, message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function checkEbay(id?: string, secret?: string): Promise<KeyStatus> {
+  const creds = resolveEbayCreds(id, secret);
+  const source = id?.trim() ? 'settings' : creds ? 'server' : 'none';
+  if (!creds) return { ok: false, source, message: 'Optional. Free App ID + Cert ID from developer.ebay.com adds a second US price check.' };
+  try {
+    await pingEbay(creds.id, creds.secret);
+    return { ok: true, source, message: 'Connected.' };
+  } catch (err) {
+    return { ok: false, source, message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export async function POST(req: NextRequest) {
-  const body = (await req.json().catch(() => ({}))) as { geminiApiKey?: string; photoroomApiKey?: string };
-  const [gemini, photoroom] = await Promise.all([checkGemini(body.geminiApiKey), checkPhotoroom(body.photoroomApiKey)]);
-  return NextResponse.json({ gemini, photoroom });
+  const body = (await req.json().catch(() => ({}))) as {
+    geminiApiKey?: string;
+    photoroomApiKey?: string;
+    etsyApiKey?: string;
+    ebayClientId?: string;
+    ebayClientSecret?: string;
+  };
+  const [gemini, photoroom, etsy, ebay] = await Promise.all([
+    checkGemini(body.geminiApiKey),
+    checkPhotoroom(body.photoroomApiKey),
+    checkEtsy(body.etsyApiKey),
+    checkEbay(body.ebayClientId, body.ebayClientSecret),
+  ]);
+  return NextResponse.json({ gemini, photoroom, etsy, ebay });
 }

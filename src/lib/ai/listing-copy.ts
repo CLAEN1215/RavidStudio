@@ -16,6 +16,8 @@ export interface ListingInput {
   notes?: string; // free text from the user: dimensions, what's included, shop voice
   imageUrl?: string; // alicdn image to look at
   imageDataUrl?: string; // or a user photo
+  competitorTags?: Array<{ tag: string; count: number }>; // most-used tags among top Etsy competitors
+  marketPriceBand?: string; // e.g. "$38–$62 (median $48)"
 }
 
 export interface ListingCopy {
@@ -98,6 +100,13 @@ Color: ${input.color || 'see photo'}
 Product type: ${input.productType || 'infer from title/photo'}
 Supplier attributes (Chinese): ${attrs || 'n/a'}
 Seller notes: ${input.notes || 'none'}
+${
+  input.competitorTags?.length
+    ? `REAL ETSY DATA — tags used most by the top-ranking competing listings (tag × how many of 100 listings use it):
+${input.competitorTags.slice(0, 25).map((t) => `${t.tag} ×${t.count}`).join(', ')}
+Use the high-count phrases that fit THIS item (they are proven search terms), but also include 3–4 less-crowded long-tail phrases so we are not identical to competitors.`
+    : ''
+}${input.marketPriceBand ? `\nCompetitor price band on Etsy: ${input.marketPriceBand}.` : ''}
 
 RULES
 - title: 110–140 characters. Most-searched buyer phrase FIRST (what the item is), then color/style, then use/gift angle. Natural language, comma-separated phrases, no word repeated more than twice, no ALL CAPS, no emojis, no "free shipping", no brand names you can't verify.

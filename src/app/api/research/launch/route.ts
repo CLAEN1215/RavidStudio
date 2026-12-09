@@ -11,6 +11,7 @@ import { parsePasted1688Text, extractCnyPrice } from '@/lib/extractor';
 import { computeEconomics, rankScore, DEFAULT_ASSUMPTIONS, type CostAssumptions, type UnitEconomics } from '@/lib/sourcing/economics';
 import { generateJson, resolveGeminiKey, GeminiError } from '@/lib/ai/gemini-client';
 import { is1688Url } from '@/lib/utils';
+import { liveCnyPerUsd } from '@/lib/market/fx';
 
 export const maxDuration = 60;
 
@@ -34,6 +35,7 @@ export interface LaunchVariant {
   risks: string[];
   economics: UnitEconomics;
   score: number;
+  searchQuery: string;
 }
 
 export interface LaunchResponse {
@@ -46,6 +48,9 @@ export interface LaunchResponse {
   warnings: string[];
   aiModel: string | null;
   assumptions: CostAssumptions;
+  /** English phrase US buyers type on Etsy for this product (drives the market check) */
+  searchQuery: string;
+  liveFx: { cnyPerUsd: number; source: string } | null;
 }
 
 interface GeminiVariant {
@@ -60,11 +65,13 @@ interface GeminiVariant {
   demandScore: number;
   reasons: string[];
   risks: string[];
+  searchQuery: string;
 }
 interface GeminiAnalysis {
   productType: string;
   summary: string;
   targetBuyer: string;
+  searchQuery: string;
   variants: GeminiVariant[];
 }
 
@@ -72,6 +79,7 @@ const SCHEMA = {
   type: 'OBJECT',
   properties: {
     productType: { type: 'STRING' },
+    searchQuery: { type: 'STRING' },
     summary: { type: 'STRING' },
     targetBuyer: { type: 'STRING' },
     variants: {
@@ -90,12 +98,13 @@ const SCHEMA = {
           demandScore: { type: 'INTEGER' },
           reasons: { type: 'ARRAY', items: { type: 'STRING' } },
           risks: { type: 'ARRAY', items: { type: 'STRING' } },
+          searchQuery: { type: 'STRING' },
         },
-        required: ['index', 'nameEn', 'color', 'pieces', 'isBundle', 'estPriceCny', 'estWeightKg', 'suggestedRetailUsd', 'demandScore', 'reasons', 'risks'],
+        required: ['index', 'nameEn', 'color', 'pieces', 'isBundle', 'estPriceCny', 'estWeightKg', 'suggestedRetailUsd', 'demandScore', 'reasons', 'risks', 'searchQuery'],
       },
     },
   },
-  required: ['productType', 'summary', 'targetBuyer', 'variants'],
+  required: ['productType', 'summary', 'targetBuyer', 'searchQuery', 'variants'],
 };
 
 function fromPastedText(text: string): Sourced1688Listing {
@@ -178,7 +187,9 @@ FOR EVERY VARIANT INDEX above, return:
 - suggestedRetailUsd: a realistic Etsy US price based on what comparable listings sell for (do not inflate). End in .99 or .00.
 - demandScore 0–100: likelihood US Etsy buyers choose THIS variant (color appeal from the photos, gifting value, trend fit, thumbnail stand-out, uniqueness vs. common Amazon items). Be discriminating: spread scores, don't give everything 80.
 - reasons: 2–3 short concrete reasons; risks: 0–2 short risks (fragility, generic look, IP/trademark, safety rules).
-Also: productType (e.g. "ceramic matcha tea set"), summary (2 sentences on the opportunity), targetBuyer (1 sentence).
+- searchQuery: the 2–4 word phrase a US buyer would type on Etsy to find THIS variant (e.g. "pink matcha set").
+Also: productType (e.g. "ceramic matcha tea set"), summary (2 sentences on the opportunity), targetBuyer (1 sentence),
+searchQuery: the 2–4 word phrase US buyers type on Etsy for the product in general (e.g. "matcha tea set").
 Do not invent sales numbers.`;
 }
 
@@ -191,6 +202,9 @@ export async function POST(req: NextRequest) {
   const pastedText = String(body.pastedText || '').trim();
   const assumptions: CostAssumptions = { ...DEFAULT_ASSUMPTIONS, ...(body.assumptions || {}) };
   const warnings: string[] = [];
+  // Free live exchange rate unless the user switched it off to use their own agent's rate
+  const liveFx = body.useLiveFx === false ? null : await liveCnyPerUsd();
+  if (liveFx) assumptions.cnyPerUsd = liveFx.cnyPerUsd;
 
   // ── 1. Get real listing data ────────────────────────────────────────────
   let listing: Sourced1688Listing;
@@ -287,6 +301,7 @@ export async function POST(req: NextRequest) {
       risks: g?.risks?.slice(0, 2) || [],
       economics,
       score: rankScore(economics, demandScore),
+      searchQuery: g?.searchQuery || '',
     };
   });
   variants.sort((a, b) => b.score - a.score);
@@ -305,6 +320,8 @@ export async function POST(req: NextRequest) {
     warnings,
     aiModel,
     assumptions,
+    searchQuery: ai?.searchQuery || '',
+    liveFx,
   };
   return NextResponse.json(response);
 }

@@ -19,6 +19,8 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import type { LaunchResponse, LaunchVariant } from '@/app/api/research/launch/route';
+import type { MarketResponse } from '@/app/api/research/market/route';
+import { MarketPanel } from '@/components/research/MarketPanel';
 import { computeEconomics, rankScore, DEFAULT_ASSUMPTIONS, type CostAssumptions } from '@/lib/sourcing/economics';
 import { STUDIO_HANDOFF_KEY } from '@/lib/studio/types';
 
@@ -35,14 +37,21 @@ interface ListingCopy {
 const proxied = (url?: string) => (url ? `/api/image-proxy?url=${encodeURIComponent(url)}` : '');
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
-function getSavedKeys(): { gemini?: string } {
+function getSavedKeys(): { gemini?: string; etsy?: string; ebayClientId?: string; ebayClientSecret?: string } {
   try {
     const s = JSON.parse(localStorage.getItem('studio_options') || '{}');
-    return { gemini: s.geminiApiKey || undefined };
+    return {
+      gemini: s.geminiApiKey || undefined,
+      etsy: s.etsyApiKey || undefined,
+      ebayClientId: s.ebayClientId || undefined,
+      ebayClientSecret: s.ebayClientSecret || undefined,
+    };
   } catch {
     return {};
   }
 }
+
+const FX_KEY = 'ravid_use_live_fx';
 
 const ASSUMPTION_FIELDS: Array<[keyof CostAssumptions, string]> = [
   ['cnyPerUsd', '¥ per $1'],
@@ -75,11 +84,16 @@ export default function ResearchPage() {
   const [copyError, setCopyError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [hasGemini, setHasGemini] = useState(false);
+  const [useLiveFx, setUseLiveFx] = useState(true);
+  const [market, setMarket] = useState<MarketResponse | null>(null);
+  const [marketLoading, setMarketLoading] = useState(false);
+  const [marketQuery, setMarketQuery] = useState('');
 
   useEffect(() => {
     // Hydrate saved preferences after mount (localStorage is browser-only)
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setHasGemini(!!getSavedKeys().gemini);
+    setUseLiveFx(localStorage.getItem(FX_KEY) !== 'false');
     try {
       const saved = localStorage.getItem(ASSUMPTIONS_KEY);
       if (saved) setAssumptions({ ...DEFAULT_ASSUMPTIONS, ...JSON.parse(saved) });
@@ -94,6 +108,12 @@ export default function ResearchPage() {
     localStorage.setItem(ASSUMPTIONS_KEY, JSON.stringify(next));
   };
 
+  // Live rate from the server overrides the saved ¥/$ unless the user turned it off
+  const effectiveAssumptions = useMemo(
+    () => (useLiveFx && data?.liveFx ? { ...assumptions, cnyPerUsd: data.liveFx.cnyPerUsd } : assumptions),
+    [assumptions, useLiveFx, data]
+  );
+
   // Recompute profit + ranking live whenever the user corrects a price or an assumption
   const variants: LaunchVariant[] = useMemo(() => {
     if (!data) return [];
@@ -102,7 +122,7 @@ export default function ResearchPage() {
         const e = edits[v.index] || {};
         const priceCny = e.priceCny ?? v.priceCny;
         const retailUsd = e.retailUsd ?? v.retailUsd;
-        const economics = computeEconomics(priceCny, v.weightKg, retailUsd, assumptions);
+        const economics = computeEconomics(priceCny, v.weightKg, retailUsd, effectiveAssumptions);
         return {
           ...v,
           priceCny,
@@ -113,13 +133,44 @@ export default function ResearchPage() {
         };
       })
       .sort((a, b) => b.score - a.score);
-  }, [data, edits, assumptions]);
+  }, [data, edits, effectiveAssumptions]);
 
   const current = variants.find((v) => v.index === selected) || variants[0];
 
-  const generateCopy = async (v: LaunchVariant, d: LaunchResponse) => {
+  const runMarket = async (query: string, rankedVariants: LaunchVariant[]): Promise<MarketResponse | null> => {
+    if (!query.trim()) return null;
+    setMarketLoading(true);
+    try {
+      const k = getSavedKeys();
+      const res = await fetch('/api/research/market', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query,
+          variantQueries: rankedVariants
+            .slice(0, 5)
+            .filter((v) => v.searchQuery)
+            .map((v) => ({ index: v.index, query: v.searchQuery })),
+          keys: { gemini: k.gemini, etsy: k.etsy, ebayClientId: k.ebayClientId, ebayClientSecret: k.ebayClientSecret },
+        }),
+      });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error || 'Market check failed');
+      setMarket(j);
+      return j;
+    } catch (e) {
+      setMarket(null);
+      setError({ message: e instanceof Error ? e.message : String(e) });
+      return null;
+    } finally {
+      setMarketLoading(false);
+    }
+  };
+
+  const generateCopy = async (v: LaunchVariant, d: LaunchResponse, m: MarketResponse | null = market) => {
     setCopyLoading(true);
     setCopyError(null);
+    const etsy = m?.etsy.status === 'ok' ? m.etsy.data : null;
     try {
       const res = await fetch('/api/listing/generate', {
         method: 'POST',
@@ -132,6 +183,8 @@ export default function ResearchPage() {
           attributes: d.listing.attributes,
           imageUrl: v.imageUrl,
           geminiApiKey: getSavedKeys().gemini,
+          competitorTags: etsy?.topTags,
+          marketPriceBand: etsy?.price ? `$${etsy.price.p25}–$${etsy.price.p75} (median $${etsy.price.median})` : undefined,
         }),
       });
       const j = await res.json();
@@ -155,11 +208,18 @@ export default function ResearchPage() {
     setEdits({});
     setCopy(null);
     setCopyError(null);
+    setMarket(null);
     try {
       const res = await fetch('/api/research/launch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: url.trim() || undefined, pastedText: pasted.trim() || undefined, geminiApiKey: getSavedKeys().gemini, assumptions }),
+        body: JSON.stringify({
+          url: url.trim() || undefined,
+          pastedText: pasted.trim() || undefined,
+          geminiApiKey: getSavedKeys().gemini,
+          assumptions,
+          useLiveFx,
+        }),
       });
       const text = await res.text();
       let j: LaunchResponse & { error?: string; hint?: string };
@@ -176,13 +236,23 @@ export default function ResearchPage() {
       setData(j);
       const winner = j.variants[0];
       setSelected(winner?.index ?? null);
-      if (winner && j.aiModel) generateCopy(winner, j);
+      setMarketQuery(j.searchQuery);
+      setLoading(false);
+      // Market check first, so the listing writer can use real competitor tags
+      const m = await runMarket(j.searchQuery, j.variants);
+      if (winner && j.aiModel) generateCopy(winner, j, m);
     } catch (e) {
       setError({ message: e instanceof Error ? e.message : String(e) });
     } finally {
       setLoading(false);
     }
   };
+
+  const marketByIndex = useMemo(() => {
+    const map = new Map<number, { totalListings: number; medianUsd: number | null }>();
+    if (market?.variants.status === 'ok') for (const v of market.variants.data) map.set(v.index, v);
+    return map;
+  }, [market]);
 
   const doCopy = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
@@ -271,6 +341,17 @@ export default function ResearchPage() {
                 />
               </label>
             ))}
+            <label className="col-span-full flex items-center gap-2 text-[11px] text-gray-700">
+              <input
+                type="checkbox"
+                checked={useLiveFx}
+                onChange={(e) => {
+                  setUseLiveFx(e.target.checked);
+                  localStorage.setItem(FX_KEY, String(e.target.checked));
+                }}
+              />
+              Use today’s live exchange rate (free feed){data?.liveFx ? ` — currently ¥${data.liveFx.cnyPerUsd} per $1` : ''}. Untick to use your agent’s rate above.
+            </label>
             <p className="col-span-full text-[11px] text-gray-500">
               Etsy fees are built in (6.5% transaction, 3% + $0.25 processing, $0.20 listing). Replace shipping/tariff with your forwarder’s real numbers. Saved in this browser.
             </p>
@@ -320,6 +401,14 @@ export default function ResearchPage() {
             </div>
           </div>
 
+          <MarketPanel
+            market={market}
+            loading={marketLoading}
+            query={marketQuery}
+            onQueryChange={setMarketQuery}
+            onRecheck={() => runMarket(marketQuery, variants)}
+          />
+
           {data.warnings.map((w) => (
             <div key={w} className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex gap-2">
               <AlertCircle className="w-4 h-4 flex-shrink-0" /> {w}
@@ -346,6 +435,7 @@ export default function ResearchPage() {
                     <th className="text-right px-3 py-2">Profit</th>
                     <th className="text-right px-3 py-2">Margin</th>
                     <th className="text-right px-3 py-2">Demand</th>
+                    <th className="text-right px-3 py-2" title="Competing Etsy listings for this variant's search (median price)">Etsy comp.</th>
                     <th className="text-right px-3 py-2">Score</th>
                   </tr>
                 </thead>
@@ -397,6 +487,18 @@ export default function ResearchPage() {
                         <td className={`px-3 py-2 text-right font-bold ${loss ? 'text-red-600' : 'text-emerald-700'}`}>{usd(v.economics.netProfitUsd)}</td>
                         <td className={`px-3 py-2 text-right ${loss ? 'text-red-600' : 'text-gray-700'}`}>{v.economics.marginPct}%</td>
                         <td className="px-3 py-2 text-right text-gray-700">{v.demandScore ?? '—'}</td>
+                        <td className="px-3 py-2 text-right text-gray-600" title={v.searchQuery}>
+                          {marketByIndex.get(v.index) ? (
+                            <>
+                              {marketByIndex.get(v.index)!.totalListings.toLocaleString()}
+                              {marketByIndex.get(v.index)!.medianUsd !== null && (
+                                <span className="block text-[10px] text-gray-400">med ${marketByIndex.get(v.index)!.medianUsd}</span>
+                              )}
+                            </>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
                         <td className="px-3 py-2 text-right font-bold text-gray-900">{v.score}</td>
                       </tr>
                     );
@@ -422,6 +524,21 @@ export default function ResearchPage() {
                 <div className="p-2 bg-gray-50 rounded-lg">Etsy fees<br /><b>{usd(current.economics.etsyFeesUsd)}</b></div>
                 <div className="p-2 bg-gray-50 rounded-lg">ROI<br /><b>{current.economics.roiPct}%</b></div>
               </div>
+              {(() => {
+                const median =
+                  marketByIndex.get(current.index)?.medianUsd ??
+                  (market?.etsy.status === 'ok' ? market.etsy.data.price?.median ?? null : null);
+                if (!median) return null;
+                const at = computeEconomics(current.priceCny, current.weightKg, median, effectiveAssumptions);
+                return (
+                  <button
+                    onClick={() => setEdits((p) => ({ ...p, [current.index]: { ...p[current.index], retailUsd: median } }))}
+                    className="w-full text-left text-xs p-2 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                  >
+                    Set price to Etsy median <b>${median}</b> → profit {usd(at.netProfitUsd)} ({at.marginPct}%)
+                  </button>
+                );
+              })()}
               {current.reasons.length > 0 && (
                 <ul className="text-xs text-gray-700 list-disc pl-4 space-y-1">
                   {current.reasons.map((r) => <li key={r}>{r}</li>)}

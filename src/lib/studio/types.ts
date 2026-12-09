@@ -16,6 +16,9 @@ export interface StudioOptions {
   removePrompt?: string; // what to REMOVE, e.g. "gift box, table, tray, lamp"
   removeText?: boolean; // remove overlaid supplier text/logos (default true)
   geminiApiKey?: string; // Google Gemini API key (optional)
+  etsyApiKey?: string; // Etsy Open API v3 "KEYSTRING:SHARED_SECRET" (optional)
+  ebayClientId?: string; // eBay App ID (optional)
+  ebayClientSecret?: string; // eBay Cert ID (optional)
 }
 
 export interface StudioImageItem {

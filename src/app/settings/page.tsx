@@ -7,13 +7,16 @@ import { StudioOptions } from '@/lib/studio/types';
 export default function SettingsPage() {
   const [photoroomKey, setPhotoroomKey] = useState('');
   const [geminiKey, setGeminiKey] = useState('');
+  const [etsyKey, setEtsyKey] = useState('');
+  const [ebayId, setEbayId] = useState('');
+  const [ebaySecret, setEbaySecret] = useState('');
   const [includeWatermark, setIncludeWatermark] = useState(true);
   const [watermarkStyle, setWatermarkStyle] = useState<'ravidstudio' | 'ceramic-cosmic'>('ravidstudio');
   const [outputResolution, setOutputResolution] = useState<1024 | 2048>(1024);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [testing, setTesting] = useState(false);
   type KeyStatus = { ok: boolean; message: string; source: string };
-  const [testResult, setTestResult] = useState<{ gemini: KeyStatus; photoroom: KeyStatus } | null>(null);
+  const [testResult, setTestResult] = useState<Record<'gemini' | 'photoroom' | 'etsy' | 'ebay', KeyStatus> | null>(null);
 
   useEffect(() => {
     try {
@@ -22,6 +25,9 @@ export default function SettingsPage() {
         const parsed: StudioOptions = JSON.parse(saved);
         if (parsed.apiKey) setPhotoroomKey(parsed.apiKey);
         if (parsed.geminiApiKey) setGeminiKey(parsed.geminiApiKey);
+        if (parsed.etsyApiKey) setEtsyKey(parsed.etsyApiKey);
+        if (parsed.ebayClientId) setEbayId(parsed.ebayClientId);
+        if (parsed.ebayClientSecret) setEbaySecret(parsed.ebayClientSecret);
         if (parsed.includeWatermark !== undefined) setIncludeWatermark(parsed.includeWatermark);
         if (parsed.watermarkStyle) setWatermarkStyle(parsed.watermarkStyle);
         if (parsed.outputResolution) setOutputResolution(parsed.outputResolution);
@@ -39,6 +45,9 @@ export default function SettingsPage() {
         ...existing,
         apiKey: photoroomKey.trim() || undefined,
         geminiApiKey: geminiKey.trim() || undefined,
+        etsyApiKey: etsyKey.trim() || undefined,
+        ebayClientId: ebayId.trim() || undefined,
+        ebayClientSecret: ebaySecret.trim() || undefined,
         includeWatermark,
         watermarkStyle,
         outputResolution,
@@ -58,13 +67,21 @@ export default function SettingsPage() {
       const res = await fetch('/api/health/keys', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ geminiApiKey: geminiKey.trim(), photoroomApiKey: photoroomKey.trim() }),
+        body: JSON.stringify({
+          geminiApiKey: geminiKey.trim(),
+          photoroomApiKey: photoroomKey.trim(),
+          etsyApiKey: etsyKey.trim(),
+          ebayClientId: ebayId.trim(),
+          ebayClientSecret: ebaySecret.trim(),
+        }),
       });
       setTestResult(await res.json());
     } catch {
       setTestResult({
         gemini: { ok: false, message: 'Could not reach the server.', source: 'none' },
         photoroom: { ok: false, message: 'Could not reach the server.', source: 'none' },
+        etsy: { ok: false, message: 'Could not reach the server.', source: 'none' },
+        ebay: { ok: false, message: 'Could not reach the server.', source: 'none' },
       });
     } finally {
       setTesting(false);
@@ -173,6 +190,35 @@ export default function SettingsPage() {
           </p>
         </div>
 
+        {/* 3. Etsy Open API */}
+        <div className="space-y-2 p-4 bg-gray-50 rounded-xl border border-gray-100">
+          <div className="flex items-center justify-between">
+            <label className="text-xs font-bold text-gray-800">3. Etsy Open API Key (Free: real competition &amp; prices)</label>
+            <a href="https://www.etsy.com/developers/your-apps" target="_blank" rel="noopener noreferrer" className="text-[11px] font-medium text-emerald-700 hover:text-emerald-800 flex items-center gap-1">
+              Create Etsy app <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+          <input type="password" placeholder="KEYSTRING:SHARED_SECRET" value={etsyKey} onChange={(e) => setEtsyKey(e.target.value)} className="w-full px-3.5 py-2.5 text-xs rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 font-mono" />
+          <p className="text-[11px] text-gray-500">
+            Paste your app&apos;s keystring and shared secret joined with a colon. Shows how many Etsy listings compete, their price range, the tags top sellers use, and shop sales counts.
+          </p>
+        </div>
+
+        {/* 4. eBay Browse API */}
+        <div className="space-y-2 p-4 bg-gray-50 rounded-xl border border-gray-100">
+          <div className="flex items-center justify-between">
+            <label className="text-xs font-bold text-gray-800">4. eBay Developer Keys (Free: second US price check)</label>
+            <a href="https://developer.ebay.com/my/keys" target="_blank" rel="noopener noreferrer" className="text-[11px] font-medium text-emerald-700 hover:text-emerald-800 flex items-center gap-1">
+              Get eBay keys <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input type="password" placeholder="App ID (Client ID)" value={ebayId} onChange={(e) => setEbayId(e.target.value)} className="w-full px-3.5 py-2.5 text-xs rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 font-mono" />
+            <input type="password" placeholder="Cert ID (Client Secret)" value={ebaySecret} onChange={(e) => setEbaySecret(e.target.value)} className="w-full px-3.5 py-2.5 text-xs rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 font-mono" />
+          </div>
+          <p className="text-[11px] text-gray-500">Use the Production keyset. The free tier allows 5,000 searches a day.</p>
+        </div>
+
         {/* Connection test */}
         <div className="space-y-3">
           <button
@@ -185,14 +231,14 @@ export default function SettingsPage() {
           </button>
           {testResult && (
             <div className="space-y-2">
-              {(['gemini', 'photoroom'] as const).map((k) => (
+              {(['gemini', 'photoroom', 'etsy', 'ebay'] as const).map((k) => (
                 <div
                   key={k}
-                  className={`text-xs p-3 rounded-xl border ${testResult[k].ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-red-50 border-red-200 text-red-900'}`}
+                  className={`text-xs p-3 rounded-xl border ${testResult[k]?.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-red-50 border-red-200 text-red-900'}`}
                 >
-                  <strong className="capitalize">{k}:</strong> {testResult[k].ok ? '✓ ' : '✗ '}
-                  {testResult[k].message}
-                  {testResult[k].source === 'server' && <span className="text-gray-500"> (using the server’s key)</span>}
+                  <strong className="capitalize">{k}:</strong> {testResult[k]?.ok ? '✓ ' : '✗ '}
+                  {testResult[k]?.message}
+                  {testResult[k]?.source === 'server' && <span className="text-gray-500"> (using the server’s key)</span>}
                 </div>
               ))}
             </div>
