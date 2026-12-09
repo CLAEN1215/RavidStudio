@@ -12,6 +12,9 @@ export interface StudioOptions {
   outputFormat?: 'jpeg' | 'png'; // Output image format (default: jpeg)
   outputResolution?: 1024 | 2048; // Output resolution in px (default: 1024)
   apiKey?: string; // Photoroom API key (optional override)
+  keepPrompt?: string; // Photoroom text-guided cutout: what to KEEP, e.g. "pink ceramic matcha bowl, whisk holder, bamboo whisk, sifter"
+  removePrompt?: string; // what to REMOVE, e.g. "gift box, table, tray, lamp"
+  removeText?: boolean; // remove overlaid supplier text/logos (default true)
   geminiApiKey?: string; // Google Gemini API key (optional)
 }
 

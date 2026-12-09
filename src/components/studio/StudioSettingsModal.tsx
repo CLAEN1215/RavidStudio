@@ -43,6 +43,41 @@ export function StudioSettingsModal({
 
         {/* Content */}
         <div className="p-6 space-y-6 max-h-[75vh] overflow-y-auto">
+          {/* Cutout guidance (Photoroom text-guided segmentation) */}
+          <div className="space-y-3 bg-emerald-50/60 p-4 rounded-xl border border-emerald-100">
+            <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider">Cutout guidance (Photoroom)</h4>
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-gray-800">What to keep — the items you sell</span>
+              <input
+                value={options.keepPrompt || ''}
+                onChange={(e) => onChangeOptions({ keepPrompt: e.target.value })}
+                placeholder="e.g. pink ceramic matcha bowl, whisk holder, bamboo whisk, tea sifter, bamboo scoop"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-gray-200 bg-white"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-gray-800">What to remove</span>
+              <input
+                value={options.removePrompt || ''}
+                onChange={(e) => onChangeOptions({ removePrompt: e.target.value })}
+                placeholder="packaging box, gift box, table, tray, placemat, lamp, text banner, logo"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-gray-200 bg-white"
+              />
+            </label>
+            <label className="flex items-center gap-2 text-xs text-gray-800">
+              <input
+                type="checkbox"
+                checked={options.removeText !== false}
+                onChange={(e) => onChangeOptions({ removeText: e.target.checked })}
+              />
+              Remove supplier text & logos overlaid on the photo
+            </label>
+            <p className="text-[11px] text-gray-500">
+              Supplier photos are styled scenes; without this the cutout can keep gift boxes, table edges or trays as leftover blocks.
+              Selling the set with its gift box? Remove “gift box” from the remove list and add it to keep.
+            </p>
+          </div>
+
           {/* API Credentials Section */}
           <div className="space-y-4 bg-gray-50/70 p-4 rounded-xl border border-gray-100">
             <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider flex items-center gap-1.5">

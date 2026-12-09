@@ -92,8 +92,10 @@ export function StudioWorkspace() {
       const handoffRaw = sessionStorage.getItem(STUDIO_HANDOFF_KEY);
       if (handoffRaw) {
         sessionStorage.removeItem(STUDIO_HANDOFF_KEY);
-        const handoff = JSON.parse(handoffRaw) as { title?: string; images?: Array<{ url: string; name?: string }> };
-        const opts = { ...globalOptions, ...(saved ? JSON.parse(saved) : {}) };
+        const handoff = JSON.parse(handoffRaw) as { title?: string; keep?: string; images?: Array<{ url: string; name?: string }> };
+        // The chosen variant becomes the cutout guidance ("what to keep") for this batch
+        const opts = { ...globalOptions, ...(saved ? JSON.parse(saved) : {}), keepPrompt: handoff.keep || handoff.title || '' };
+        setGlobalOptions((prev) => ({ ...prev, keepPrompt: opts.keepPrompt }));
         const handed: StudioImageItem[] = (handoff.images || []).map((img, i) => ({
           id: 'src_' + i + '_' + Math.random().toString(36).substring(2, 7),
           name: `${(handoff.title || 'product').slice(0, 40)} ${i + 1}`.replace(/[\\/:*?"<>|]/g, ''),
@@ -231,7 +233,14 @@ export function StudioWorkspace() {
 
     try {
       const apiKey = (globalOptions.apiKey || '').trim() || undefined;
-      const options = { ...item.options, apiKey };
+      // Cutout guidance is read at process time so edits in Studio Settings apply to queued photos too
+      const options = {
+        ...item.options,
+        apiKey,
+        keepPrompt: globalOptions.keepPrompt?.trim() || item.options.keepPrompt,
+        removePrompt: globalOptions.removePrompt,
+        removeText: globalOptions.removeText,
+      };
 
       // With a Photoroom key (live OR sandbox) the server does everything. Without one, cut the
       // product out in the browser first (neural model), so the server only places it on the scene.

@@ -54,7 +54,16 @@ function explainPhotoroom(status: number, body: string): string {
  * and adds an AI contact shadow + color-preserving relight in one call — this is what
  * makes it look photographed in the scene instead of pasted on top.
  */
-async function photoroomStudioEdit(imageBuffer: Buffer, apiKey: string, background: Buffer): Promise<Buffer> {
+export const DEFAULT_REMOVE_PROMPT =
+  'packaging box, gift box, table, tabletop, tray, placemat, cloth, lamp, plant, furniture, wall, text banner, logo';
+
+async function photoroomStudioEdit(
+  imageBuffer: Buffer,
+  apiKey: string,
+  background: Buffer,
+  options: StudioOptions,
+  guided = true
+): Promise<Buffer> {
   const W = VISUAL_STANDARD.canvasWidth;
   const H = VISUAL_STANDARD.canvasHeight;
   const form = new FormData();
@@ -74,13 +83,32 @@ async function photoroomStudioEdit(imageBuffer: Buffer, apiKey: string, backgrou
   form.append('lighting.mode', 'ai.preserve-hue-and-saturation');
   form.append('export.format', 'png');
 
+  // 1688 photos are lifestyle scenes: without guidance the cutout keeps gift boxes, table
+  // edges and trays as "foreground" (the leftover rectangles). Tell it what the product is.
+  if (guided) {
+    const keep = options.keepPrompt?.trim();
+    if (keep) form.append('segmentation.prompt', keep.slice(0, 300));
+    form.append('segmentation.negativePrompt', (options.removePrompt?.trim() || DEFAULT_REMOVE_PROMPT).slice(0, 300));
+    // Strips overlaid supplier text/logos/watermarks (e.g. Chinese spec banners), not text printed on the product
+    if (options.removeText !== false) form.append('textRemoval.mode', 'ai.artificial');
+  }
+
   const res = await fetch('https://image-api.photoroom.com/v2/edit', {
     method: 'POST',
     headers: { 'x-api-key': apiKey },
     body: form,
-    signal: AbortSignal.timeout(50000),
+    signal: AbortSignal.timeout(55000),
   });
-  if (!res.ok) throw new PhotoroomError(explainPhotoroom(res.status, await res.text()), res.status);
+  if (!res.ok) {
+    const body = await res.text();
+    // Text-guided segmentation / text removal are preview features or may need a higher plan:
+    // retry once with the plain studio edit rather than losing the whole render.
+    if (guided && (res.status === 400 || res.status === 402 || res.status === 403) && !/api[ -]?key/i.test(body)) {
+      console.warn('[photoroom] guided edit rejected, retrying without guidance:', res.status, body.slice(0, 200));
+      return photoroomStudioEdit(imageBuffer, apiKey, background, options, false);
+    }
+    throw new PhotoroomError(explainPhotoroom(res.status, body), res.status);
+  }
   return Buffer.from(await res.arrayBuffer());
 }
 
@@ -117,7 +145,7 @@ export async function renderStudioImage(imageBuffer: Buffer, options: StudioOpti
 
   if (apiKey && !meta.hasAlpha) {
     try {
-      const scene = await photoroomStudioEdit(prepared, apiKey, background);
+      const scene = await photoroomStudioEdit(prepared, apiKey, background, options);
       const out = await finishCanvas(scene, options);
       return {
         ...out,

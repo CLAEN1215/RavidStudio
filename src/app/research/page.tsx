@@ -194,7 +194,8 @@ export default function ResearchPage() {
     if (!data || !current) return;
     const urls = [current.imageUrl, ...data.listing.images].filter((u): u is string => !!u);
     const images = [...new Set(urls)].slice(0, 8).map((u) => ({ url: u }));
-    sessionStorage.setItem(STUDIO_HANDOFF_KEY, JSON.stringify({ title: current.nameEn, images }));
+    const keep = [current.nameEn, current.color && `${current.color} color`, data.productType].filter(Boolean).join(', ');
+    sessionStorage.setItem(STUDIO_HANDOFF_KEY, JSON.stringify({ title: current.nameEn, keep, images }));
     router.push('/studio');
   };
 
