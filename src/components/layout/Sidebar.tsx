@@ -9,14 +9,16 @@ import {
   BookOpen,
   Settings,
   Camera,
+  KanbanSquare,
   Menu,
   X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const navItems = [
-  { label: 'Photo Studio', href: '/studio', shortLabel: 'Studio', icon: Camera },
+  { label: 'Products', href: '/products', shortLabel: 'Products', icon: KanbanSquare },
   { label: 'Product Research', href: '/research', shortLabel: 'Research', icon: Search },
+  { label: 'Photo Studio', href: '/studio', shortLabel: 'Studio', icon: Camera },
   { label: 'Title & SEO Generator', href: '/titles', shortLabel: 'Titles', icon: Type },
   { label: 'Etsy Style Guide', href: '/references', shortLabel: 'References', icon: BookOpen },
   { label: 'Settings & APIs', href: '/settings', shortLabel: 'Settings', icon: Settings },

@@ -43,10 +43,29 @@ export function explainGeminiError(err: unknown): GeminiError {
   if (lower.includes('quota') || lower.includes('resource_exhausted') || lower.includes('429')) {
     return new GeminiError('Gemini quota/rate limit reached (429). Wait a minute, or enable billing on the Google AI Studio project for higher limits.', 429);
   }
+  if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand') || lower.includes('overloaded')) {
+    return new GeminiError('Google’s Gemini servers are overloaded right now (all backup models were busy too). This is temporary — try again in a few minutes.', 503);
+  }
   if (lower.includes('location') && lower.includes('not supported')) {
     return new GeminiError('Gemini API is not available in the region this server runs in. Deploy to a US region (e.g. Vercel iad1).', 451);
   }
   return new GeminiError(`Gemini request failed: ${raw.slice(0, 300)}`);
+}
+
+/** Overloaded / temporarily down / per-model rate limit: another model (or a retry) may well work. */
+function isTransient(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('unavailable') ||
+    msg.includes('overloaded') ||
+    msg.includes('high demand') ||
+    msg.includes('500') ||
+    msg.includes('internal') ||
+    msg.includes('deadline') ||
+    msg.includes('429') ||
+    msg.includes('resource_exhausted')
+  );
 }
 
 function isModelMissing(err: unknown): boolean {
@@ -77,8 +96,14 @@ export interface GenerateJsonArgs {
 export async function generateJson<T>({ apiKey, parts, schema, temperature = 0.3, maxOutputTokens = 16384, tools }: GenerateJsonArgs): Promise<{ data: T; model: string }> {
   const ai = new GoogleGenAI({ apiKey });
   let lastErr: unknown = null;
+  // Try each model; if they were all busy, wait briefly and give the first one more chance.
+  const models = modelCandidates();
+  const attempts = [...models, models[0]];
 
-  for (const model of modelCandidates()) {
+  for (let i = 0; i < attempts.length; i++) {
+    const model = attempts[i];
+    if (i === models.length && isTransient(lastErr)) await new Promise((r) => setTimeout(r, 2500));
+    else if (i === models.length) break;
     try {
       const response = await ai.models.generateContent({
         model,
@@ -98,8 +123,8 @@ export async function generateJson<T>({ apiKey, parts, schema, temperature = 0.3
       return { data: parseJson<T>(text), model };
     } catch (err) {
       lastErr = err;
-      if (isModelMissing(err)) {
-        console.warn(`[gemini] model ${model} unavailable, trying next`);
+      if (isModelMissing(err) || isTransient(err)) {
+        console.warn(`[gemini] model ${model} failed (${err instanceof Error ? err.message.slice(0, 80) : err}), trying next`);
         continue;
       }
       throw explainGeminiError(err);

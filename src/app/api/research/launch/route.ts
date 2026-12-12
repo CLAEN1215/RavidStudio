@@ -6,7 +6,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import sharp from 'sharp';
 import type { Part } from '@google/genai';
-import { fetch1688Listing, fetchSupplierImage, SourcingError, type Sourced1688Listing } from '@/lib/sourcing/fetch-1688';
+import {
+  fetch1688Listing,
+  fetchSupplierImage,
+  parseImported1688,
+  SourcingError,
+  type Imported1688Page,
+  type Sourced1688Listing,
+} from '@/lib/sourcing/fetch-1688';
 import { parsePasted1688Text, extractCnyPrice } from '@/lib/extractor';
 import { computeEconomics, rankScore, DEFAULT_ASSUMPTIONS, type CostAssumptions, type UnitEconomics } from '@/lib/sourcing/economics';
 import { generateJson, resolveGeminiKey, GeminiError } from '@/lib/ai/gemini-client';
@@ -208,7 +215,22 @@ export async function POST(req: NextRequest) {
 
   // ── 1. Get real listing data ────────────────────────────────────────────
   let listing: Sourced1688Listing;
-  if (url) {
+  const imported = body.imported as Imported1688Page | undefined;
+  if (imported && typeof imported === 'object' && typeof imported.url === 'string') {
+    if (!is1688Url(imported.url)) {
+      return NextResponse.json({ error: 'The import did not come from a 1688.com product page.' }, { status: 400 });
+    }
+    const parsed = parseImported1688(imported);
+    if (parsed) {
+      listing = parsed;
+    } else if (typeof imported.text === 'string' && imported.text.trim()) {
+      // Unknown page layout: fall back to the visible page text
+      listing = { ...fromPastedText(imported.text.slice(0, 20000)), sourceUrl: imported.url };
+      warnings.push('Could not read the structured product data on that page, so the visible page text was used. Check variant names and prices.');
+    } else {
+      return NextResponse.json({ error: 'No product data found on that 1688 page. Open the product page itself, then click the bookmark.' }, { status: 422 });
+    }
+  } else if (url) {
     if (!is1688Url(url)) {
       return NextResponse.json({ error: 'Please paste a 1688.com product link.' }, { status: 400 });
     }
@@ -224,7 +246,7 @@ export async function POST(req: NextRequest) {
           {
             error: e.message,
             code: e.code || 'NETWORK',
-            hint: 'Open the link on your phone or browser, copy the product title + all variant names with prices, and paste them in the "Paste text" box.',
+            hint: 'Open the product on 1688 in your browser and click the "Send to RavidStudio" bookmark (set it up under "1688 import button" below). Or paste the title and variant names with prices in the "Paste text" box.',
           },
           { status: 422 }
         );
@@ -260,8 +282,9 @@ export async function POST(req: NextRequest) {
       ai = data;
       aiModel = model;
     } catch (err) {
+      // Don't lose the whole research to an AI outage: the 1688 data and profit math still work.
       const e = err instanceof GeminiError ? err : new GeminiError(String(err));
-      return NextResponse.json({ error: e.message, code: 'GEMINI' }, { status: e.status >= 400 && e.status < 600 ? e.status : 502 });
+      warnings.push(`AI analysis skipped — ${e.message} Variants are ranked by profit only with rough estimates; click "Find best variant" again later for the full analysis.`);
     }
   } else {
     warnings.push('Gemini is not connected, so variants are ranked by profit only with rough estimates. Add a Gemini key in Settings for real analysis.');
@@ -276,8 +299,8 @@ export async function POST(req: NextRequest) {
 
   const variants: LaunchVariant[] = listing.variants.map((v, index) => {
     const g = aiByIndex.get(index);
-    // Pasted text may carry real per-line prices; the 1688 mobile page never does.
-    const pastedPrice = listing.offerId === 'pasted' ? extractCnyPrice(v.name) : null;
+    // Real per-variant prices come from desktop page data (bookmark import) or pasted text; the mobile page never has them.
+    const pastedPrice = v.priceCny ?? (listing.offerId === 'pasted' ? extractCnyPrice(v.name) : null);
     const priceCny = pastedPrice ?? clamp(g?.estPriceCny ?? hi, lo, hi); // no AI → assume the worst (highest) price
     const weightKg = clamp(g?.estWeightKg ?? wHi, wLo, wHi);
     const roughLanded = computeEconomics(priceCny, weightKg, 0, assumptions).landedCostUsd;

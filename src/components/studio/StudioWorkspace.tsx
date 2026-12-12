@@ -18,8 +18,11 @@ import {
   Loader2,
   ExternalLink,
   Key,
+  KanbanSquare,
 } from 'lucide-react';
 import JSZip from 'jszip';
+import Link from 'next/link';
+import { addPhotos } from '@/lib/products/store';
 import { StudioImageItem, StudioOptions } from '@/lib/studio/types';
 import { BeforeAfterSlider } from './BeforeAfterSlider';
 import { StudioSettingsModal } from './StudioSettingsModal';
@@ -66,6 +69,10 @@ export function StudioWorkspace() {
   const [dragActive, setDragActive] = useState(false);
   const [showPhotoroomKeyInput, setShowPhotoroomKeyInput] = useState(false);
   const [photoroomKeyInput, setPhotoroomKeyInput] = useState('');
+  // Product on the Products board these photos belong to (set when arriving from Research/Products)
+  const [productLink, setProductLink] = useState<{ id: string; name: string } | null>(null);
+  const [savedToProduct, setSavedToProduct] = useState<Set<string>>(new Set());
+  const [savingToProduct, setSavingToProduct] = useState(false);
 
   // Global settings
   const [globalOptions, setGlobalOptions] = useState<StudioOptions>({
@@ -92,7 +99,13 @@ export function StudioWorkspace() {
       const handoffRaw = sessionStorage.getItem(STUDIO_HANDOFF_KEY);
       if (handoffRaw) {
         sessionStorage.removeItem(STUDIO_HANDOFF_KEY);
-        const handoff = JSON.parse(handoffRaw) as { title?: string; keep?: string; images?: Array<{ url: string; name?: string }> };
+        const handoff = JSON.parse(handoffRaw) as {
+          title?: string;
+          keep?: string;
+          images?: Array<{ url: string; name?: string }>;
+          productId?: string | null;
+        };
+        if (handoff.productId) setProductLink({ id: handoff.productId, name: handoff.title || 'product' });
         // The chosen variant becomes the cutout guidance ("what to keep") for this batch
         const opts = { ...globalOptions, ...(saved ? JSON.parse(saved) : {}), keepPrompt: handoff.keep || handoff.title || '' };
         setGlobalOptions((prev) => ({ ...prev, keepPrompt: opts.keepPrompt }));
@@ -393,6 +406,28 @@ export function StudioWorkspace() {
 
   const selectedItem = items.find((i) => i.id === selectedItemId) || items[0];
   const completedCount = items.filter((i) => i.status === 'completed').length;
+  const unsavedForProduct = items.filter((i) => i.status === 'completed' && i.processedDataUrl && !savedToProduct.has(i.id));
+
+  const handleSaveToProduct = async () => {
+    if (!productLink || !unsavedForProduct.length) return;
+    setSavingToProduct(true);
+    try {
+      const photos = await Promise.all(
+        unsavedForProduct.map(async (i) => ({
+          id: `ph_${i.id}`,
+          name: i.name,
+          blob: await (await fetch(i.processedDataUrl as string)).blob(),
+        }))
+      );
+      const rec = await addPhotos(productLink.id, photos);
+      if (!rec) throw new Error('That product is no longer on the Products board.');
+      setSavedToProduct((prev) => new Set([...prev, ...unsavedForProduct.map((i) => i.id)]));
+    } catch (err) {
+      alert(`Could not save photos: ${err instanceof Error ? err.message : err}`);
+    } finally {
+      setSavingToProduct(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -413,7 +448,7 @@ export function StudioWorkspace() {
               </h1>
             </div>
             <p className="text-xs text-gray-500 mt-1">
-              Transform supplier photos into your shop's established photography standard with 1 click.
+              Transform supplier photos into your shop&apos;s established photography standard with 1 click.
             </p>
           </div>
         </div>
@@ -620,6 +655,27 @@ export function StudioWorkspace() {
                     )}
                     ZIP ({completedCount})
                   </button>
+                )}
+
+                {productLink && completedCount > 0 && (
+                  unsavedForProduct.length > 0 ? (
+                    <button
+                      onClick={handleSaveToProduct}
+                      disabled={savingToProduct}
+                      title={`Save the finished photos to "${productLink.name}" on the Products board`}
+                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 disabled:opacity-50 transition-colors shadow-sm"
+                    >
+                      {savingToProduct ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KanbanSquare className="w-3.5 h-3.5" />}
+                      Save {unsavedForProduct.length} to product
+                    </button>
+                  ) : (
+                    <Link
+                      href="/products"
+                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-800 rounded-xl"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Saved · open Products
+                    </Link>
+                  )
                 )}
 
                 <button

@@ -1,7 +1,7 @@
 'use client';
 
 /* eslint-disable @next/next/no-img-element -- supplier images come through /api/image-proxy */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Search,
@@ -17,10 +17,15 @@ import {
   ChevronUp,
   Sliders,
   ExternalLink,
+  KanbanSquare,
 } from 'lucide-react';
+import Link from 'next/link';
+import { saveProduct } from '@/lib/products/store';
 import type { LaunchResponse, LaunchVariant } from '@/app/api/research/launch/route';
 import type { MarketResponse } from '@/app/api/research/market/route';
 import { MarketPanel } from '@/components/research/MarketPanel';
+import { ImportBookmarklet, IMPORT_MESSAGE, IMPORT_ACK } from '@/components/research/ImportBookmarklet';
+import type { Imported1688Page } from '@/lib/sourcing/fetch-1688';
 import { computeEconomics, rankScore, DEFAULT_ASSUMPTIONS, type CostAssumptions } from '@/lib/sourcing/economics';
 import { STUDIO_HANDOFF_KEY } from '@/lib/studio/types';
 
@@ -88,11 +93,19 @@ export default function ResearchPage() {
   const [market, setMarket] = useState<MarketResponse | null>(null);
   const [marketLoading, setMarketLoading] = useState(false);
   const [marketQuery, setMarketQuery] = useState('');
+  const [importWaiting, setImportWaiting] = useState(false);
+  // Products board: which variant's listing copy we have, and which variants are saved (variant index → product id)
+  const [copyIndex, setCopyIndex] = useState<number | null>(null);
+  const [savedIds, setSavedIds] = useState<Record<number, string>>({});
+  const savedIdsRef = useRef<Record<number, string>>({});
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     // Hydrate saved preferences after mount (localStorage is browser-only)
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setHasGemini(!!getSavedKeys().gemini);
+    const prefill = new URLSearchParams(window.location.search).get('url');
+    if (prefill) setUrl(prefill);
     setUseLiveFx(localStorage.getItem(FX_KEY) !== 'false');
     try {
       const saved = localStorage.getItem(ASSUMPTIONS_KEY);
@@ -190,6 +203,16 @@ export default function ResearchPage() {
       const j = await res.json();
       if (!res.ok) throw new Error(j.error || 'Listing generation failed');
       setCopy(j);
+      setCopyIndex(v.index);
+      // Already on the Products board? Keep its listing in sync.
+      const savedId = savedIdsRef.current[v.index];
+      if (savedId) {
+        await saveProduct({
+          id: savedId,
+          name: v.nameEn,
+          listing: { title: j.title, tags: j.tags, description: j.description, materials: j.materials, altText: j.altText },
+        });
+      }
     } catch (e) {
       setCopyError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -197,8 +220,22 @@ export default function ResearchPage() {
     }
   };
 
-  const analyze = async () => {
-    if (!url.trim() && !pasted.trim()) {
+  const analyze = async (importedPage?: Imported1688Page) => {
+    // Data pasted from the bookmark's clipboard fallback
+    let imported = importedPage;
+    if (!imported && pasted.trim().startsWith('{')) {
+      try {
+        const j = JSON.parse(pasted);
+        if (j?.type === IMPORT_MESSAGE && j.page?.url) imported = j.page;
+      } catch {
+        // not JSON: treat as normal pasted text
+      }
+    }
+    if (imported) {
+      // Stay under the 4.5 MB request limit: the raw HTML is only a backup source
+      if (imported.html && JSON.stringify(imported).length > 4_000_000) imported = { ...imported, html: undefined };
+      setUrl(imported.url);
+    } else if (!url.trim() && !pasted.trim()) {
       setError({ message: 'Paste a 1688 product link first.' });
       return;
     }
@@ -207,15 +244,19 @@ export default function ResearchPage() {
     setData(null);
     setEdits({});
     setCopy(null);
+    setCopyIndex(null);
     setCopyError(null);
     setMarket(null);
+    setSavedIds({});
+    savedIdsRef.current = {};
     try {
       const res = await fetch('/api/research/launch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          url: url.trim() || undefined,
-          pastedText: pasted.trim() || undefined,
+          url: imported ? undefined : url.trim() || undefined,
+          pastedText: imported ? undefined : pasted.trim() || undefined,
+          imported,
           geminiApiKey: getSavedKeys().gemini,
           assumptions,
           useLiveFx,
@@ -248,6 +289,38 @@ export default function ResearchPage() {
     }
   };
 
+  // "Send to RavidStudio" bookmark: the 1688 tab posts its page data to /research?import=1
+  const analyzeRef = useRef(analyze);
+  useEffect(() => {
+    analyzeRef.current = analyze;
+  });
+  useEffect(() => {
+    if (!new URLSearchParams(window.location.search).has('import')) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setImportWaiting(true);
+    const onMsg = (e: MessageEvent) => {
+      let host = '';
+      try {
+        host = new URL(e.origin).hostname;
+      } catch {
+        return;
+      }
+      if (host !== '1688.com' && !host.endsWith('.1688.com')) return;
+      if (e.data?.type !== IMPORT_MESSAGE || typeof e.data.page?.url !== 'string') return;
+      (e.source as Window | null)?.postMessage({ type: IMPORT_ACK }, e.origin);
+      window.removeEventListener('message', onMsg);
+      window.history.replaceState(null, '', '/research');
+      setImportWaiting(false);
+      analyzeRef.current(e.data.page as Imported1688Page);
+    };
+    window.addEventListener('message', onMsg);
+    const fallback = setTimeout(() => setShowPaste(true), 6000);
+    return () => {
+      window.removeEventListener('message', onMsg);
+      clearTimeout(fallback);
+    };
+  }, []);
+
   const marketByIndex = useMemo(() => {
     const map = new Map<number, { totalListings: number; medianUsd: number | null }>();
     if (market?.variants.status === 'ok') for (const v of market.variants.data) map.set(v.index, v);
@@ -260,12 +333,64 @@ export default function ResearchPage() {
     setTimeout(() => setCopied(null), 1500);
   };
 
-  const sendToStudio = () => {
+  /** Save (or update) the chosen variant on the Products board with today's numbers, market data and listing. */
+  const saveToProducts = async (v: LaunchVariant): Promise<string | null> => {
+    if (!data) return null;
+    setSaving(true);
+    try {
+      const etsy = market?.etsy.status === 'ok' ? market.etsy.data : null;
+      const etsyVariant = marketByIndex.get(v.index);
+      const rec = await saveProduct({
+        id: savedIdsRef.current[v.index],
+        name: v.nameEn,
+        supplierTitle: data.listing.title,
+        variantName: v.name,
+        color: v.color,
+        productType: data.productType,
+        sourceUrl: data.listing.sourceUrl || (url.trim() || undefined),
+        thumbUrl: v.imageUrl || data.listing.images[0],
+        supplierImages: data.listing.images,
+        priceCny: v.priceCny,
+        weightKg: v.weightKg,
+        retailUsd: v.retailUsd,
+        economics: {
+          landedCostUsd: v.economics.landedCostUsd,
+          netProfitUsd: v.economics.netProfitUsd,
+          marginPct: v.economics.marginPct,
+          breakEvenPriceUsd: v.economics.breakEvenPriceUsd,
+        },
+        market: market
+          ? {
+              query: market.query,
+              etsyListings: etsyVariant?.totalListings ?? etsy?.totalListings,
+              etsyMedianUsd: etsyVariant?.medianUsd ?? etsy?.price?.median ?? null,
+              trend: market.trends.status === 'ok' ? market.trends.data.direction : undefined,
+            }
+          : undefined,
+        listing:
+          copy && copyIndex === v.index
+            ? { title: copy.title, tags: copy.tags, description: copy.description, materials: copy.materials, altText: copy.altText }
+            : undefined,
+      });
+      savedIdsRef.current = { ...savedIdsRef.current, [v.index]: rec.id };
+      setSavedIds(savedIdsRef.current);
+      return rec.id;
+    } catch (e) {
+      setError({ message: `Could not save to Products: ${e instanceof Error ? e.message : e}` });
+      return null;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const sendToStudio = async () => {
     if (!data || !current) return;
+    // Making photos means we're selling it: put it on the board so the photos have a home
+    const productId = await saveToProducts(current);
     const urls = [current.imageUrl, ...data.listing.images].filter((u): u is string => !!u);
     const images = [...new Set(urls)].slice(0, 8).map((u) => ({ url: u }));
     const keep = [current.nameEn, current.color && `${current.color} color`, data.productType].filter(Boolean).join(', ');
-    sessionStorage.setItem(STUDIO_HANDOFF_KEY, JSON.stringify({ title: current.nameEn, keep, images }));
+    sessionStorage.setItem(STUDIO_HANDOFF_KEY, JSON.stringify({ title: current.nameEn, keep, images, productId }));
     router.push('/studio');
   };
 
@@ -302,7 +427,7 @@ export default function ResearchPage() {
             className="flex-1 px-4 py-3 text-sm rounded-xl border border-gray-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 font-mono"
           />
           <button
-            onClick={analyze}
+            onClick={() => analyze()}
             disabled={loading}
             className="px-6 py-3 text-sm font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl flex items-center justify-center gap-2"
           >
@@ -318,6 +443,14 @@ export default function ResearchPage() {
             <Sliders className="w-3.5 h-3.5" /> Cost assumptions
           </button>
         </div>
+        <ImportBookmarklet />
+        {importWaiting && (
+          <p className="text-xs p-2 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 flex items-center gap-2">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            Waiting for the product from your 1688 tab… If nothing happens in a few seconds, press Ctrl+V in the box below and click Find best
+            variant.
+          </p>
+        )}
         {showPaste && (
           <textarea
             value={pasted}
@@ -549,12 +682,32 @@ export default function ResearchPage() {
                   {current.risks.map((r) => <li key={r}>{r}</li>)}
                 </ul>
               )}
-              <button
-                onClick={sendToStudio}
-                className="w-full py-2.5 text-sm font-bold bg-gray-900 hover:bg-gray-800 text-white rounded-xl flex items-center justify-center gap-2"
-              >
-                <Camera className="w-4 h-4" /> Make store photos
-              </button>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => saveToProducts(current)}
+                  disabled={saving}
+                  className={`flex-1 py-2.5 text-sm font-bold rounded-xl border flex items-center justify-center gap-2 disabled:opacity-60 ${
+                    savedIds[current.index]
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                      : 'border-gray-300 bg-white text-gray-900 hover:bg-gray-50'
+                  }`}
+                >
+                  {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <KanbanSquare className="w-4 h-4" />}
+                  {savedIds[current.index] ? 'Saved · update' : 'Save to Products'}
+                </button>
+                <button
+                  onClick={sendToStudio}
+                  disabled={saving}
+                  className="flex-1 py-2.5 text-sm font-bold bg-gray-900 hover:bg-gray-800 text-white rounded-xl flex items-center justify-center gap-2 disabled:opacity-60"
+                >
+                  <Camera className="w-4 h-4" /> Make store photos
+                </button>
+              </div>
+              {savedIds[current.index] && (
+                <Link href="/products" className="block text-center text-xs font-semibold text-emerald-700 hover:underline">
+                  Open the Products board →
+                </Link>
+              )}
             </div>
 
             <div className="lg:col-span-2 bg-white rounded-2xl border border-gray-200 p-5 shadow-sm space-y-4">
