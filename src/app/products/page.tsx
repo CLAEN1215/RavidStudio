@@ -23,10 +23,15 @@ import {
   exportBackup,
   importBackup,
   listProducts,
+  localLeftovers,
+  moveLocalToShared,
+  photoBlob,
   saveProduct,
   setStage,
+  storageMode,
   type ProductRecord,
   type ProductStage,
+  type StorageMode,
 } from '@/lib/products/store';
 import { STUDIO_HANDOFF_KEY } from '@/lib/studio/types';
 
@@ -45,10 +50,14 @@ function usePhotoUrls(p: ProductRecord | null) {
   const [urls, setUrls] = useState<Record<string, string>>({});
   useEffect(() => {
     const map: Record<string, string> = {};
-    for (const ph of p?.photos || []) map[ph.id] = URL.createObjectURL(ph.blob);
+    const created: string[] = [];
+    for (const ph of p?.photos || []) {
+      if (ph.url) map[ph.id] = ph.url;
+      else if (ph.blob) created.push((map[ph.id] = URL.createObjectURL(ph.blob)));
+    }
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setUrls(map);
-    return () => Object.values(map).forEach((u) => URL.revokeObjectURL(u));
+    return () => created.forEach((u) => URL.revokeObjectURL(u));
   }, [p]);
   return urls;
 }
@@ -84,11 +93,16 @@ export default function ProductsPage() {
   const [copied, setCopied] = useState<string | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
 
+  const [mode, setMode] = useState<StorageMode | null>(null);
+  const [leftovers, setLeftovers] = useState(0);
+
   const reload = useCallback(async () => {
     try {
+      setMode(await storageMode());
       setProducts(await listProducts());
+      setLeftovers(await localLeftovers());
     } catch (e) {
-      setError(`Could not open the product database in this browser: ${e instanceof Error ? e.message : e}`);
+      setError(`Could not load the Products board: ${e instanceof Error ? e.message : e}`);
       setProducts([]);
     }
   }, []);
@@ -125,9 +139,10 @@ export default function ProductsPage() {
     setBusy(true);
     try {
       const zip = new JSZip();
+      const blobs = await Promise.all(p.photos.map((ph) => photoBlob(ph)));
       p.photos.forEach((ph, i) => {
-        const ext = ph.blob.type.includes('png') ? 'png' : 'jpg';
-        zip.file(`${String(i + 1).padStart(2, '0')}-${ph.name.replace(/[\\/:*?"<>|]/g, '').slice(0, 50)}.${ext}`, ph.blob);
+        const ext = blobs[i].type.includes('png') ? 'png' : 'jpg';
+        zip.file(`${String(i + 1).padStart(2, '0')}-${ph.name.replace(/[\\/:*?"<>|]/g, '').slice(0, 50)}.${ext}`, blobs[i]);
       });
       const blob = await zip.generateAsync({ type: 'blob' });
       const a = document.createElement('a');
@@ -135,6 +150,23 @@ export default function ProductsPage() {
       a.download = `${p.name.replace(/[\\/:*?"<>|]/g, '').slice(0, 60) || 'product'}-photos.zip`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch (e) {
+      setError(`Could not download the photos: ${e instanceof Error ? e.message : e}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const moveToShared = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const n = await moveLocalToShared();
+      setLeftovers(0);
+      await reload();
+      alert(`Moved ${n} product${n === 1 ? '' : 's'} to the shared board.`);
+    } catch (e) {
+      setError(`Could not move products: ${e instanceof Error ? e.message : e}`);
     } finally {
       setBusy(false);
     }
@@ -216,9 +248,24 @@ export default function ProductsPage() {
 
       {error && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-sm text-red-900">{error}</div>}
 
-      <p className="text-[11px] text-gray-500">
-        Saved in this browser only. Use <b>Back up</b> to keep a copy or move it to another computer.
-      </p>
+      {mode === 'shared' ? (
+        <p className="text-[11px] text-emerald-800">Shared board: everyone who logs in to RavidStudio sees and edits the same products.</p>
+      ) : mode === 'local' ? (
+        <p className="text-[11px] text-gray-500">
+          Saved in this browser only. Use <b>Back up</b> to keep a copy or move it to another computer. To share one board with the team, connect
+          the database (see the setup guide in the README).
+        </p>
+      ) : null}
+      {leftovers > 0 && (
+        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            {leftovers} product{leftovers === 1 ? ' is' : 's are'} still saved only in this browser (from before the shared board was switched on).
+          </span>
+          <button onClick={moveToShared} disabled={busy} className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold disabled:opacity-50">
+            Move to shared board
+          </button>
+        </div>
+      )}
 
       {products === null ? (
         <p className="text-sm text-gray-500">Loading…</p>

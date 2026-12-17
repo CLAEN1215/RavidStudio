@@ -261,13 +261,23 @@ export async function fetch1688Listing(url: string): Promise<Sourced1688Listing>
 
   let html: string;
   try {
-    const res = await fetch(mobileUrl, {
-      headers: { 'User-Agent': UA, 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(15000),
-    });
-    if (res.status === 404) throw new SourcingError('1688 says this offer does not exist (404).', 'NOT_FOUND');
-    html = await res.text();
+    const load = async () => {
+      const res = await fetch(mobileUrl, {
+        headers: { 'User-Agent': UA, 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(15000),
+      });
+      if (res.status === 404) throw new SourcingError('1688 says this offer does not exist (404).', 'NOT_FOUND');
+      return res.text();
+    };
+    // Hard cap: a stalled connection (seen with 1688) must not eat the whole 60 s function budget
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    html = await Promise.race([
+      load(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('1688 did not respond within 20 seconds')), 20000);
+      }),
+    ]).finally(() => clearTimeout(timer));
   } catch (err) {
     if (err instanceof SourcingError) throw err;
     throw new SourcingError(`Could not reach 1688: ${err instanceof Error ? err.message : err}`, 'NETWORK');

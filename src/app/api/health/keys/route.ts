@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { pingGemini, resolveGeminiKey, explainGeminiError } from '@/lib/ai/gemini-client';
 import { pingEtsy, resolveEtsyKey } from '@/lib/market/etsy';
 import { pingEbay, resolveEbayCreds } from '@/lib/market/ebay';
+import { pingShared, sharedConfigured } from '@/lib/products/server';
 
 export const maxDuration = 30;
 
@@ -10,6 +11,18 @@ interface KeyStatus {
   ok: boolean;
   message: string;
   source: 'settings' | 'server' | 'none';
+}
+
+async function checkShared(): Promise<KeyStatus> {
+  if (!sharedConfigured()) {
+    return { ok: false, source: 'none', message: 'Optional. Not connected, so each browser keeps its own Products board. See the README to share one board with the team.' };
+  }
+  try {
+    const n = await pingShared();
+    return { ok: true, source: 'server', message: `Shared Products board connected (${n} product${n === 1 ? '' : 's'}).` };
+  } catch (err) {
+    return { ok: false, source: 'server', message: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 async function checkGemini(override?: string): Promise<KeyStatus> {
@@ -85,11 +98,12 @@ export async function POST(req: NextRequest) {
     ebayClientId?: string;
     ebayClientSecret?: string;
   };
-  const [gemini, photoroom, etsy, ebay] = await Promise.all([
+  const [gemini, photoroom, etsy, ebay, database] = await Promise.all([
     checkGemini(body.geminiApiKey),
     checkPhotoroom(body.photoroomApiKey),
     checkEtsy(body.etsyApiKey),
     checkEbay(body.ebayClientId, body.ebayClientSecret),
+    checkShared(),
   ]);
-  return NextResponse.json({ gemini, photoroom, etsy, ebay });
+  return NextResponse.json({ gemini, photoroom, etsy, ebay, database, login: !!process.env.APP_PASSWORD });
 }

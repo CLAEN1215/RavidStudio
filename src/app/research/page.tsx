@@ -79,7 +79,7 @@ export default function ResearchPage() {
   const [showCosts, setShowCosts] = useState(false);
   const [assumptions, setAssumptions] = useState<CostAssumptions>(DEFAULT_ASSUMPTIONS);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<{ message: string; hint?: string } | null>(null);
+  const [error, setError] = useState<{ message: string; hint?: string; code?: string } | null>(null);
   const [data, setData] = useState<LaunchResponse | null>(null);
   const [edits, setEdits] = useState<Record<number, { priceCny?: number; retailUsd?: number }>>({});
   const [selected, setSelected] = useState<number | null>(null);
@@ -263,15 +263,15 @@ export default function ResearchPage() {
         }),
       });
       const text = await res.text();
-      let j: LaunchResponse & { error?: string; hint?: string };
+      let j: LaunchResponse & { error?: string; hint?: string; code?: string };
       try {
         j = JSON.parse(text);
       } catch {
         throw new Error(res.status === 504 ? 'The analysis timed out. Try again.' : `Server error ${res.status}`);
       }
       if (!res.ok) {
-        setError({ message: j.error || 'Analysis failed', hint: j.hint });
-        if (j.hint) setShowPaste(true);
+        setError({ message: j.error || 'Analysis failed', hint: j.hint, code: j.code });
+        if (j.hint && j.code !== 'BLOCKED' && j.code !== 'NETWORK') setShowPaste(true);
         return;
       }
       setData(j);
@@ -498,6 +498,11 @@ export default function ResearchPage() {
           <div>
             <p className="font-semibold">{error.message}</p>
             {error.hint && <p className="text-xs mt-1 text-red-800">{error.hint}</p>}
+            {(error.code === 'BLOCKED' || error.code === 'NETWORK') && (
+              <div className="mt-3 text-gray-800">
+                <ImportBookmarklet defaultOpen />
+              </div>
+            )}
           </div>
         </div>
       )}

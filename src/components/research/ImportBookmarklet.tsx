@@ -31,9 +31,9 @@ setTimeout(function(){clearInterval(t);},60000);
 })();`.replace(/\n/g, '');
 }
 
-export function ImportBookmarklet() {
+export function ImportBookmarklet({ defaultOpen = false }: { defaultOpen?: boolean }) {
   const ref = useRef<HTMLAnchorElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
 
   useEffect(() => {
     // React refuses javascript: URLs in JSX, so set it directly on the element.

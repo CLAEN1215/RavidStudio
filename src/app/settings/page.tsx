@@ -16,7 +16,7 @@ export default function SettingsPage() {
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [testing, setTesting] = useState(false);
   type KeyStatus = { ok: boolean; message: string; source: string };
-  const [testResult, setTestResult] = useState<Record<'gemini' | 'photoroom' | 'etsy' | 'ebay', KeyStatus> | null>(null);
+  const [testResult, setTestResult] = useState<Record<'gemini' | 'photoroom' | 'etsy' | 'ebay' | 'database', KeyStatus> | null>(null);
 
   useEffect(() => {
     try {
@@ -82,6 +82,7 @@ export default function SettingsPage() {
         photoroom: { ok: false, message: 'Could not reach the server.', source: 'none' },
         etsy: { ok: false, message: 'Could not reach the server.', source: 'none' },
         ebay: { ok: false, message: 'Could not reach the server.', source: 'none' },
+        database: { ok: false, message: 'Could not reach the server.', source: 'none' },
       });
     } finally {
       setTesting(false);
@@ -231,7 +232,7 @@ export default function SettingsPage() {
           </button>
           {testResult && (
             <div className="space-y-2">
-              {(['gemini', 'photoroom', 'etsy', 'ebay'] as const).map((k) => (
+              {(['gemini', 'photoroom', 'etsy', 'ebay', 'database'] as const).map((k) => (
                 <div
                   key={k}
                   className={`text-xs p-3 rounded-xl border ${testResult[k]?.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-red-50 border-red-200 text-red-900'}`}

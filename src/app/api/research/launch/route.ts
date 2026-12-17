@@ -246,7 +246,7 @@ export async function POST(req: NextRequest) {
           {
             error: e.message,
             code: e.code || 'NETWORK',
-            hint: 'Open the product on 1688 in your browser and click the "Send to RavidStudio" bookmark (set it up under "1688 import button" below). Or paste the title and variant names with prices in the "Paste text" box.',
+            hint: 'Open the product on 1688 in your browser and click the "Send to RavidStudio" bookmark (one-time setup below). Or paste the title and variant names with prices in the "Paste text" box.',
           },
           { status: 422 }
         );
