@@ -315,7 +315,7 @@ export function StudioWorkspace() {
         if (cut) {
           const why = String(data.notice || data.error || '');
           ({ res, data } = await post({ image: cut, filename: item.name, options: { ...options, apiKey: undefined } }));
-          if (res.ok) data.notice = `${why.replace(/ The basic cutout[\s\S]*$/, '')} Used in-browser cutout instead (no AI shadow/relight).`.trim();
+          if (res.ok) data.notice = `${why.replace(/ The basic cutout[\s\S]*$/, '')} Used in-browser cutout instead (no AI shadow/relight). ${data.notice ? String(data.notice) : ''}`.trim();
         }
       }
 

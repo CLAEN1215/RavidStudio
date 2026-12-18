@@ -159,11 +159,11 @@ export async function renderStudioImage(imageBuffer: Buffer, options: StudioOpti
       if (status !== 401) {
         try {
           const cutout = await photoroomSegment(prepared, apiKey);
-          const out = await compositeProductOnVisualStandard(cutout, options);
+          const { warning, ...out } = await compositeProductOnVisualStandard(cutout, options);
           return {
             ...out,
             engine: 'photoroom-cutout',
-            notice: `${notice} Used Photoroom background removal + local placement instead (no AI shadow/relight).`,
+            notice: [`${notice} Used Photoroom background removal + local placement instead (no AI shadow/relight).`, warning].filter(Boolean).join(' '),
           };
         } catch (err2) {
           notice = `${notice} ${err2 instanceof Error ? err2.message : ''}`.trim();
@@ -182,11 +182,11 @@ export async function renderStudioImage(imageBuffer: Buffer, options: StudioOpti
         'Add a working Photoroom key in Settings, or use a photo on a plain background.'
     );
   }
-  const out = await compositeProductOnVisualStandard(isolated, options);
+  const { warning, ...out } = await compositeProductOnVisualStandard(isolated, options);
   if (!meta.hasAlpha && !notice) {
     notice = 'No Photoroom key: used basic local cutout, which only works on plain backgrounds. Add a Photoroom key in Settings for studio-quality results.';
   }
-  return { ...out, engine: 'local', notice };
+  return { ...out, engine: 'local', notice: [notice, warning].filter(Boolean).join(' ') || undefined };
 }
 
 /** Watermark, variant badge, resolution and format — shared by every engine. */
@@ -320,65 +320,6 @@ async function smartLocalSegmentation(imageBuffer: Buffer): Promise<Buffer> {
 }
 
 /**
- * Generate realistic contact & ambient shadow SVG matching the reference photos
- */
-function generateShadowSvg(
-  width: number,
-  height: number,
-  baselineY: number,
-  productWidth: number,
-  intensity: number = 0.75
-): Buffer {
-  const shadowWidth = Math.round(productWidth * 0.92);
-  const shadowHeight = Math.round(Math.max(14, productWidth * 0.12));
-  const centerX = width / 2;
-  const shadowY = baselineY + 2;
-
-  // Dual-layer shadow:
-  // 1) Tight dark occlusion shadow right at the contact seam (warm umber)
-  // 2) Diffused ambient shadow spreading onto the woven runner
-  const occlusionOpacity = (0.75 * intensity).toFixed(2);
-  const ambientOpacity = (0.32 * intensity).toFixed(2);
-
-  const svg = `
-  <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg">
-    <defs>
-      <!-- Ambient soft shadow -->
-      <filter id="ambientBlur" x="-50%" y="-50%" width="200%" height="200%">
-        <feGaussianBlur stdDeviation="9" />
-      </filter>
-      <!-- Tight contact occlusion shadow -->
-      <filter id="occlusionBlur" x="-30%" y="-30%" width="160%" height="160%">
-        <feGaussianBlur stdDeviation="3" />
-      </filter>
-      
-      <radialGradient id="occlusionGrad" cx="50%" cy="50%" r="50%">
-        <stop offset="0%" stop-color="#21150C" stop-opacity="${occlusionOpacity}" />
-        <stop offset="70%" stop-color="#342114" stop-opacity="${(Number(occlusionOpacity) * 0.6).toFixed(2)}" />
-        <stop offset="100%" stop-color="#342114" stop-opacity="0" />
-      </radialGradient>
-      
-      <radialGradient id="ambientGrad" cx="52%" cy="50%" r="50%">
-        <stop offset="0%" stop-color="#3F2B1D" stop-opacity="${ambientOpacity}" />
-        <stop offset="60%" stop-color="#4B3322" stop-opacity="${(Number(ambientOpacity) * 0.4).toFixed(2)}" />
-        <stop offset="100%" stop-color="#4B3322" stop-opacity="0" />
-      </radialGradient>
-    </defs>
-    
-    <!-- Ambient Shadow Layer (slightly offset to front-right) -->
-    <ellipse cx="${centerX + 4}" cy="${shadowY + 5}" rx="${shadowWidth * 0.52}" ry="${shadowHeight * 0.6}" 
-             fill="url(#ambientGrad)" filter="url(#ambientBlur)" />
-             
-    <!-- Deep Occlusion Seam Layer -->
-    <ellipse cx="${centerX}" cy="${shadowY}" rx="${shadowWidth * 0.44}" ry="${shadowHeight * 0.28}" 
-             fill="url(#occlusionGrad)" filter="url(#occlusionBlur)" />
-  </svg>
-  `;
-
-  return Buffer.from(svg);
-}
-
-/**
  * Generate variant badge SVG (white circle with letter A, B, C, D)
  */
 function generateVariantBadgeSvg(
@@ -407,88 +348,203 @@ function generateVariantBadgeSvg(
 export async function compositeProductOnVisualStandard(
   isolatedProductBuffer: Buffer,
   options: StudioOptions = {}
-): Promise<{ buffer: Buffer; width: number; height: number }> {
-  const { baselineY = VISUAL_STANDARD.baselineY, shadowIntensity = 0.75, customOffsetX = 0 } = options;
+): Promise<{ buffer: Buffer; width: number; height: number ; warning?: string }> {
+  const { baselineY = VISUAL_STANDARD.baselineY, shadowIntensity = 0.75, customOffsetX = 0, horizontalAlign = 'center' } = options;
+  const W = VISUAL_STANDARD.canvasWidth;
+  const H = VISUAL_STANDARD.canvasHeight;
 
-  // 1. Trim empty transparent edges to get exact product bounding box
-  const trimmedImage = sharp(isolatedProductBuffer).trim();
-  const trimmedBuffer = await trimmedImage.toBuffer();
-  const trimmedMeta = await sharp(trimmedBuffer).metadata();
+  // 1. Crop to the product itself. sharp.trim() keeps stray semi-transparent specks left by
+  //    cutouts, which shrank the product; this ignores sparse rows/columns.
+  const clean = await removeAlphaHaze(isolatedProductBuffer);
+  const box = await alphaBounds(clean);
+  if (!box) throw new StudioQualityError('The cutout came back empty — nothing to place in the scene.');
+  const cropped = await sharp(clean).extract(box).png().toBuffer();
+  const warning = (await looksRectangular(isolatedProductBuffer))
+    ? 'The cutout looks like a rectangle, so it probably kept part of the original photo\'s background (it will show as a faint box). ' +
+      'For a clean result use a working Photoroom key, or a supplier photo on a plain white background.'
+    : undefined;
 
-  const origWidth = trimmedMeta.width || 400;
-  const origHeight = trimmedMeta.height || 400;
-  const aspectRatio = origWidth / origHeight;
+  // 2. Size like the reference listing photos: products fill a ~600×460 box on the runner
+  //    (reference bowl ≈ 593 px wide), leaving the wall as calm negative space.
+  const scale = Math.min(PRODUCT_BOX.width / box.width, PRODUCT_BOX.height / box.height);
+  const pw = Math.max(1, Math.round(box.width * scale));
+  const ph = Math.max(1, Math.round(box.height * scale));
+  const product = await sharp(cropped).resize(pw, ph, { fit: 'fill', kernel: 'lanczos3' }).png().toBuffer();
 
-  // 2. Compute proportional scaling based on reference design specifications
-  let scale = 1.0;
-  if (aspectRatio > 1.3) {
-    // Wide products (bowls, platters): limit by width ~520px
-    const targetW = Math.min(520, VISUAL_STANDARD.maxProductWidth);
-    scale = targetW / origWidth;
-  } else if (aspectRatio < 0.8) {
-    // Tall products (cups, whisks, vases): limit by height ~400px
-    const targetH = Math.min(410, VISUAL_STANDARD.maxProductHeight);
-    scale = targetH / origHeight;
-  } else {
-    // Compact / square products
-    const maxDim = 450;
-    scale = Math.min(maxDim / origWidth, maxDim / origHeight);
-  }
+  // 3. Position: bottom edge on the runner baseline
+  const centerX = (horizontalAlign === 'left' ? W * 0.36 : horizontalAlign === 'right' ? W * 0.64 : W / 2) + customOffsetX;
+  const left = clamp(Math.round(centerX - pw / 2), 0, W - pw);
+  const top = clamp(baselineY - ph, 0, H - ph);
+  const bottom = top + ph;
 
-  // Cap to max bounds
-  const scaledWidth = Math.round(origWidth * scale);
-  const scaledHeight = Math.round(origHeight * scale);
+  const background = await fs.readFile(path.join(assetsDir(), 'background-master.png'));
 
-  // Resize product cleanly with Lanczos3
-  const resizedProductBuffer = await sharp(trimmedBuffer)
-    .resize(scaledWidth, scaledHeight, {
-      fit: 'fill',
-      kernel: 'lanczos3',
-    })
+  // 4. Shadows from the product's real silhouette (not a generic oval):
+  //    contact = its footprint (bottom band) squashed flat; ambient = whole silhouette, soft and wide.
+  const mask = await sharp(product).extractChannel(3).png().toBuffer();
+  const footH = Math.max(4, Math.round(ph * 0.14));
+  const footprint = await sharp(mask).extract({ left: 0, top: ph - footH, width: pw, height: footH }).png().toBuffer();
+  const contact = await shadowLayer(footprint, Math.round(pw * 1.02), Math.max(6, Math.round(Math.min(pw, ph) * 0.045)), 3, 0.78 * shadowIntensity);
+  const ambient = await shadowLayer(mask, Math.round(pw * 1.12), Math.max(12, Math.round(ph * 0.16)), 14, 0.34 * shadowIntensity);
+
+  const place = (layer: { buffer: Buffer; width: number; height: number }, cx: number, cy: number): OverlayOptions => ({
+    input: layer.buffer,
+    left: clamp(Math.round(cx - layer.width / 2), 0, W - layer.width),
+    top: clamp(Math.round(cy - layer.height / 2), 0, H - layer.height),
+  });
+
+  // 5. Light wrap: let the scene's blurred colour bleed ~2 px into the product edge so it sits
+  //    *in* the photo instead of looking pasted on with a hard outline.
+  const wrap = await lightWrap(background, product, left, top, pw, ph);
+
+  const scene = await sharp(background)
+    .composite([
+      place(ambient, left + pw / 2 + pw * 0.02, bottom - ambient.height * 0.12),
+      place(contact, left + pw / 2, bottom - 1),
+      { input: product, left, top },
+      ...(wrap ? [{ input: wrap, left, top }] : []),
+    ])
+    .png()
     .toBuffer();
+  return { ...(await finishCanvas(scene, options)), warning };
+}
 
-  // 3. Compute coordinates
-  // Product baseline touches baselineY (805px on woven runner)
-  const productTop = baselineY - scaledHeight;
-  const productLeft = Math.round((VISUAL_STANDARD.canvasWidth - scaledWidth) / 2) + customOffsetX;
-
-  // 4. Load master background template
-  const bgPath = path.join(assetsDir(), 'background-master.png');
-  let backgroundBuffer: Buffer;
-  try {
-    backgroundBuffer = await fs.readFile(bgPath);
-  } catch {
-    throw new Error('Master background template not found at ' + bgPath);
+/**
+ * True when the cutout fills ~all of its own bounding box, i.e. it is a rectangle with the
+ * product inside: the background remover kept part of the old backdrop. Real product
+ * silhouettes (cups, bowls, bottles) fill ~70–88%; a boxy product can trip this, which only
+ * costs a notice.
+ */
+async function looksRectangular(png: Buffer): Promise<boolean> {
+  const { data, info } = await sharp(png).ensureAlpha().extractChannel(3).raw().toBuffer({ resolveWithObject: true });
+  const { width: w, height: h } = info;
+  let x0 = w, x1 = -1, y0 = h, y1 = -1, filled = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (data[y * w + x] > 32) {
+        filled++;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
   }
+  if (x1 < x0) return false;
+  return filled / ((x1 - x0 + 1) * (y1 - y0 + 1)) >= 0.93;
+}
 
-  // 5. Generate realistic contact shadow
-  const shadowSvg = generateShadowSvg(
-    VISUAL_STANDARD.canvasWidth,
-    VISUAL_STANDARD.canvasHeight,
-    baselineY,
-    scaledWidth,
-    shadowIntensity
-  );
+/** Box the product is scaled into (px on the 1024 canvas). */
+const PRODUCT_BOX = { width: 600, height: 460 };
 
-  // 6. Build Composite Layers
-  const compositeLayers: OverlayOptions[] = [
-    // Layer 1: Shadow
-    {
-      input: shadowSvg,
-      top: 0,
-      left: 0,
-    },
-    // Layer 2: Product
-    {
-      input: resizedProductBuffer,
-      top: Math.max(0, productTop),
-      left: Math.max(0, productLeft),
-    },
-  ];
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 
-  // 7. Render base scene, then shared watermark/badge/resolution/format step
-  const scene = await sharp(backgroundBuffer).composite(compositeLayers).png().toBuffer();
-  return finishCanvas(scene, options);
+/**
+ * Cutouts often leave a faint semi-transparent haze of the old background (alpha ~20–120)
+ * around the product; on our scene it shows as a ghost rectangle. Keep partial alpha only
+ * near solid product pixels (soft edges, hair-thin parts), fade it out further away.
+ */
+async function removeAlphaHaze(png: Buffer): Promise<Buffer> {
+  const img = sharp(png).ensureAlpha();
+  const { width, height } = await img.metadata();
+  if (!width || !height) return png;
+  const alpha = await sharp(png).ensureAlpha().extractChannel(3).raw().toBuffer();
+  const solid = Buffer.alloc(width * height);
+  let solidCount = 0;
+  for (let i = 0; i < alpha.length; i++) {
+    if (alpha[i] >= 200) {
+      solid[i] = 255;
+      solidCount++;
+    }
+  }
+  if (solidCount < 50) return sharp(png).ensureAlpha().png().toBuffer(); // e.g. all-glass product: leave it alone
+  // "Near the product" = solid region grown by ~1% of the image size, with a soft falloff
+  const reach = Math.max(2, Math.round(Math.max(width, height) * 0.01));
+  const near = await sharp(solid, { raw: { width, height, channels: 1 } })
+    .blur(reach / 2)
+    .linear(6, 0) // anything within reach → ~255
+    .extractChannel(0)
+    .raw()
+    .toBuffer();
+  const out = Buffer.alloc(alpha.length);
+  for (let i = 0; i < alpha.length; i++) out[i] = Math.round((alpha[i] * near[i]) / 255);
+  // (ensureAlpha().removeAlpha() keeps 4 channels in sharp — strip alpha on its own)
+  const rgb = await sharp(png).removeAlpha().raw().toBuffer();
+  return sharp(rgb, { raw: { width, height, channels: 3 } })
+    .joinChannel(out, { raw: { width, height, channels: 1 } })
+    .png()
+    .toBuffer();
+}
+
+/** Bounding box of real product pixels, ignoring sparse specks/haze rows and columns. */
+async function alphaBounds(png: Buffer): Promise<{ left: number; top: number; width: number; height: number } | null> {
+  const { data, info } = await sharp(png).ensureAlpha().extractChannel(3).raw().toBuffer({ resolveWithObject: true });
+  const { width: w, height: h } = info;
+  const rows = new Uint32Array(h);
+  const cols = new Uint32Array(w);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (data[y * w + x] > 96) {
+        rows[y]++;
+        cols[x]++;
+      }
+    }
+  }
+  const minRow = Math.max(2, Math.round(w * 0.004));
+  const minCol = Math.max(2, Math.round(h * 0.004));
+  let y0 = 0;
+  while (y0 < h && rows[y0] < minRow) y0++;
+  let y1 = h - 1;
+  while (y1 > y0 && rows[y1] < minRow) y1--;
+  let x0 = 0;
+  while (x0 < w && cols[x0] < minCol) x0++;
+  let x1 = w - 1;
+  while (x1 > x0 && cols[x1] < minCol) x1--;
+  if (y0 >= h || x0 >= w || y1 - y0 < 4 || x1 - x0 < 4) return null;
+  // 1 px margin keeps the anti-aliased edge
+  const left = Math.max(0, x0 - 1);
+  const top = Math.max(0, y0 - 1);
+  return { left, top, width: Math.min(w, x1 + 2) - left, height: Math.min(h, y1 + 2) - top };
+}
+
+/** Warm-umber shadow layer from a single-channel mask, squashed to w×h and blurred (padded so the blur isn't clipped). */
+async function shadowLayer(mask: Buffer, w: number, h: number, blur: number, opacity: number) {
+  const pad = Math.ceil(blur * 3);
+  const alpha = await sharp(mask)
+    .resize(Math.max(1, w), Math.max(1, h), { fit: 'fill' })
+    .extend({ top: pad, bottom: pad, left: pad, right: pad, background: { r: 0, g: 0, b: 0 } })
+    .blur(Math.max(0.3, blur))
+    .linear(opacity, 0)
+    .extractChannel(0)
+    .png()
+    .toBuffer();
+  const width = w + pad * 2;
+  const height = h + pad * 2;
+  const buffer = await sharp({ create: { width, height, channels: 3, background: { r: 38, g: 24, b: 14 } } })
+    .joinChannel(alpha)
+    .png()
+    .toBuffer();
+  return { buffer, width, height };
+}
+
+/** Blurred scene colour masked to the inner edge of the product (alpha × (1 − blurred alpha)). */
+async function lightWrap(background: Buffer, product: Buffer, left: number, top: number, w: number, h: number): Promise<Buffer | null> {
+  try {
+    const sceneBlur = await sharp(background).extract({ left, top, width: w, height: h }).blur(6).removeAlpha().raw().toBuffer();
+    const a = await sharp(product).extractChannel(3).raw().toBuffer();
+    const b = await sharp(product).extractChannel(3).blur(2.2).raw().toBuffer();
+    const out = Buffer.alloc(w * h * 4);
+    const STRENGTH = 0.5;
+    for (let i = 0; i < w * h; i++) {
+      out[i * 4] = sceneBlur[i * 3];
+      out[i * 4 + 1] = sceneBlur[i * 3 + 1];
+      out[i * 4 + 2] = sceneBlur[i * 3 + 2];
+      out[i * 4 + 3] = Math.round(a[i] * (1 - b[i] / 255) * STRENGTH);
+    }
+    return sharp(out, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
+  } catch {
+    return null; // cosmetic only
+  }
 }
 
 /**
