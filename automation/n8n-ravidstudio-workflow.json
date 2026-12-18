@@ -1,0 +1,510 @@
+{
+  "name": "RavidStudio: 1688 link → Etsy-ready product",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "New product from 1688",
+        "formDescription": "Paste a 1688 product link. RavidStudio picks the most profitable variant, makes the store photos, writes the Etsy listing and puts it on the Products board (about 1–3 minutes).",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "1688 link",
+              "placeholder": "https://detail.1688.com/offer/123456789.html",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Notes",
+              "placeholder": "Optional: anything the team should know",
+              "fieldType": "textarea"
+            }
+          ]
+        },
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0000-4000-8000-000000000001",
+      "name": "Form: paste 1688 link",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "ravidstudio-form"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ravidstudio-1688",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0000-4000-8000-000000000002",
+      "name": "Webhook: POST {url}",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        220
+      ],
+      "webhookId": "ravidstudio-1688",
+      "notes": "For Google Sheets / Zapier / scripts: POST JSON {\"url\": \"<1688 link>\", \"notes\": \"...\"}",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1b2c3d4-0000-4000-8000-000000000003",
+              "name": "baseUrl",
+              "value": "https://YOUR-RAVIDSTUDIO.vercel.app",
+              "type": "string"
+            },
+            {
+              "id": "a1b2c3d4-0000-4000-8000-000000000004",
+              "name": "maxPhotos",
+              "value": 3,
+              "type": "number"
+            },
+            {
+              "id": "a1b2c3d4-0000-4000-8000-000000000005",
+              "name": "url",
+              "value": "={{ $json['1688 link'] || $json.body?.url || $json.url || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "a1b2c3d4-0000-4000-8000-000000000006",
+              "name": "pastedText",
+              "value": "={{ $json.body?.pastedText || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "a1b2c3d4-0000-4000-8000-000000000007",
+              "name": "notes",
+              "value": "={{ $json['Notes'] || $json.body?.notes || '' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0000-4000-8000-000000000008",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        100
+      ],
+      "notes": "Set baseUrl to your RavidStudio address. maxPhotos = supplier photos to turn into studio photos.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.baseUrl.replace(/\\/$/, '') }}/api/research/launch",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ url: $json.url || undefined, pastedText: $json.pastedText || undefined }) }}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "a1b2c3d4-0000-4000-8000-000000000009",
+      "name": "1. Research 1688 link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        100
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "ravidstudio-login",
+          "name": "RavidStudio login"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a1b2c3d4-0000-4000-8000-000000000010",
+              "leftValue": "={{ $json.success }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0000-4000-8000-000000000011",
+      "name": "Research worked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'Research failed: ' + ($json.error || $json.message || 'unknown error') + ($json.code === 'BLOCKED' || $json.code === 'NETWORK' ? ' — 1688 blocked the server. Open the product in a browser and use the \"Send to RavidStudio\" bookmark instead.' : '') }}"
+      },
+      "id": "a1b2c3d4-0000-4000-8000-000000000012",
+      "name": "Stop: research failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        960,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Variants come back ranked (profit × demand); #0 is the pick.\nconst r = $input.first().json;\nconst best = r.variants[0];\nconst max = Number($('Config').first().json.maxPhotos) || 3;\nconst slug = String(best.nameEn || 'product').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'product';\nconst urls = [...new Set([best.imageUrl, ...(r.listing.images || [])])]\n  .filter((u) => typeof u === 'string' && /alicdn\\.com/i.test(u))\n  .slice(0, max);\nif (!urls.length) throw new Error('This 1688 listing has no supplier photos the studio can use.');\nreturn urls.map((imageUrl, i) => ({ json: { imageUrl, filename: slug + '-' + (i + 1) + '.jpg' } }));"
+      },
+      "id": "a1b2c3d4-0000-4000-8000-000000000013",
+      "name": "2. Pick best variant + photos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "notes": "Best variant = top of the ranking. One item per supplier photo.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.baseUrl.replace(/\\/$/, '') }}/api/studio/process",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ imageUrl: $json.imageUrl, filename: $json.filename, options: { outputFormat: 'jpeg', includeWatermark: true } }) }}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 500
+            }
+          }
+        }
+      },
+      "id": "a1b2c3d4-0000-4000-8000-000000000014",
+      "name": "3. Make studio photos",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        0
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "ravidstudio-login",
+          "name": "RavidStudio login"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const photos = [];\nconst problems = new Set();\n$input.all().forEach((it, i) => {\n  const j = it.json;\n  if (j.processedDataUrl) photos.push({ name: j.filename || 'photo-' + (i + 1) + '.jpg', dataUrl: j.processedDataUrl });\n  else problems.add('Photo ' + (i + 1) + ' failed: ' + (j.error || 'unknown error'));\n  // Same notice repeats per photo: keep each sentence once\n  if (j.notice) String(j.notice).split(/(?<=\\.)\\s+/).forEach((x) => x.trim() && problems.add(x.trim()));\n});\nconst r = $('1. Research 1688 link').first().json;\nconst v = r.variants[0];\nreturn [{\n  json: {\n    photos,\n    problems: [...problems],\n    listingRequest: {\n      productTitle: v.nameEn || r.listing.title,\n      variantName: v.name,\n      color: v.color,\n      productType: r.productType,\n      attributes: r.listing.attributes,\n      imageUrl: v.imageUrl || r.listing.images?.[0],\n    },\n  },\n}];"
+      },
+      "id": "a1b2c3d4-0000-4000-8000-000000000015",
+      "name": "4. Collect photos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.baseUrl.replace(/\\/$/, '') }}/api/listing/generate",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.listingRequest) }}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "a1b2c3d4-0000-4000-8000-000000000016",
+      "name": "5. Write Etsy listing",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        0
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "ravidstudio-login",
+          "name": "RavidStudio login"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const listing = $input.first().json;\nconst c = $('4. Collect photos').first().json;\nconst problems = [...c.problems];\nif (!listing.title) problems.push('Listing not written: ' + (listing.error || 'unknown error'));\nreturn [{\n  json: {\n    research: $('1. Research 1688 link').first().json,\n    variantIndex: 0,\n    listing: listing.title ? listing : undefined,\n    photos: c.photos,\n    notes: $('Config').first().json.notes || undefined,\n    problems,\n  },\n}];"
+      },
+      "id": "a1b2c3d4-0000-4000-8000-000000000017",
+      "name": "6. Build board card",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.baseUrl.replace(/\\/$/, '') }}/api/automation/save",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "a1b2c3d4-0000-4000-8000-000000000018",
+      "name": "7. Save to Products board",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        0
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "ravidstudio-login",
+          "name": "RavidStudio login"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const s = $input.first().json;\nconst problems = $('6. Build board card').first().json.problems;\nif (!s.success) throw new Error('Saving to the Products board failed: ' + (s.error || 'unknown error'));\nconst warnings = [...problems, ...(s.warnings || [])];\nconst message = '✅ ' + s.name + ' is on the Products board (' + s.stage + ', ' + s.photos + ' photos): ' + s.boardUrl +\n  (warnings.length ? '\\n⚠️ ' + warnings.join('\\n⚠️ ') : '');\nreturn [{ json: { ok: true, id: s.id, product: s.name, stage: s.stage, photos: s.photos, boardUrl: s.boardUrl, warnings, message } }];"
+      },
+      "id": "a1b2c3d4-0000-4000-8000-000000000019",
+      "name": "Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR-CHAT-WEBHOOK-URL",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: $json.message, text: $json.message }) }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0000-4000-8000-000000000020",
+      "name": "Notify team (optional)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        0
+      ],
+      "disabled": true,
+      "notes": "Paste a Discord or Slack incoming-webhook URL, then enable this node.",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Form: paste 1688 link": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook: POST {url}": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "1. Research 1688 link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "1. Research 1688 link": {
+      "main": [
+        [
+          {
+            "node": "Research worked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Research worked?": {
+      "main": [
+        [
+          {
+            "node": "2. Pick best variant + photos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop: research failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2. Pick best variant + photos": {
+      "main": [
+        [
+          {
+            "node": "3. Make studio photos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. Make studio photos": {
+      "main": [
+        [
+          {
+            "node": "4. Collect photos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Collect photos": {
+      "main": [
+        [
+          {
+            "node": "5. Write Etsy listing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5. Write Etsy listing": {
+      "main": [
+        [
+          {
+            "node": "6. Build board card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "6. Build board card": {
+      "main": [
+        [
+          {
+            "node": "7. Save to Products board",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "7. Save to Products board": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Result": {
+      "main": [
+        [
+          {
+            "node": "Notify team (optional)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

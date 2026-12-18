@@ -35,6 +35,11 @@ Keep `APP_PASSWORD` set when the database is connected: the server key gives ful
 "1688 import button"): drag it to the bookmarks bar once, then click it on any 1688 product page. It sends the page
 from your own browser, including the real price of each variant.
 
+## Automation (n8n)
+
+Paste a 1688 link into an n8n form and get a finished card on the Products board (best variant, profit, studio photos, Etsy listing).
+Import [`automation/n8n-ravidstudio-workflow.json`](automation/n8n-ravidstudio-workflow.json); setup steps are in [automation/README.md](automation/README.md).
+
 ## Develop
 
 ```bash
